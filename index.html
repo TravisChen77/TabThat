@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TabThat</title>
+<style>
+body {font: 1rem/1.5 system-ui; max-width: 55rem; margin: 3rem auto; padding: 0 1rem}
+pre {overflow: auto; font-size: 1rem}
+button {padding: .4rem .8rem}
+</style>
+<h1>TabThat</h1>
+<p>Choose a clean solo guitar recording up to 2 minutes long. MP4, MOV, WAV or MP3.</p>
+<form>
+<input required type="file" name="file" accept=".mp4,.mov,.wav,.mp3">
+<button>Transcribe</button>
+</form>
+<p role="status" id="message"></p>
+<section hidden>
+<p>Standard tuning · <mark>Low confidence</mark> (below 0.5)</p>
+<pre id="tab"></pre>
+<details><summary>Notes and ASCII tab (JSON)</summary><pre id="json"></pre></details>
+</section>
+<script>
+const form = document.querySelector('form')
+const results = document.querySelector('section')
+const message = document.querySelector('#message')
+const tab = document.querySelector('#tab')
+form.onsubmit = async event => {
+  event.preventDefault()
+  results.hidden = true
+  form.querySelector('button').disabled = true
+  message.textContent = 'Transcribing…'
+  try {
+    const response = await fetch('/transcribe', {method:'POST', body:new FormData(form)})
+    const data = await response.json()
+    if (!response.ok) throw Error(data.detail)
+    tab.replaceChildren()
+    data.tab.split('\n').forEach((line, row) => {
+      let offset = 0
+      for (const [r, start, length] of data.highlights) {
+        if (r !== row) continue
+        const mark = document.createElement('mark')
+        mark.textContent = line.slice(start, start + length)
+        tab.append(line.slice(offset, start), mark)
+        offset = start + length
+      }
+      tab.append(line.slice(offset) + '\n')
+    })
+    document.querySelector('#json').textContent = JSON.stringify(data, null, 2)
+    message.textContent = data.notes.length + ' notes · ' + data.dropped.length + ' dropped'
+    results.hidden = false
+  } catch (error) {
+    message.textContent = error.message
+  } finally {
+    form.querySelector('button').disabled = false
+  }
+}
+</script>
+</html>
