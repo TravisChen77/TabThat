@@ -38,3 +38,10 @@ The first command regenerates fixtures/scale.wav and fixtures/riff.wav. The last
 Times are seconds, pitch is MIDI, string 1 is high E and string 6 is low E. Frets range from 0 to 19. Confidence is Basic Pitch's note activation. Yellow marks scores below 0.5. The JSON lists up to three available fingerings per played note, selected first and then alternatives ranked by movement from the preceding note. Alternatives may affect later notes. Dropped detections include a reason.
 
 ASCII columns indicate distinct onset times in order. Exactly simultaneous notes share a column. Consult JSON for durations and rhythm. Uploads use temporary files. Run locally with trusted media only.
+
+## Standalone vision prototype
+
+See [VISION.md](VISION.md) for separate setup, interactive fret calibration and annotated video export.
+
+After installing the vision dependencies, start the local browser interface with
+`.venv-vision/bin/python vision_web.py` and open [TabThat Vision](http://127.0.0.1:8001).
