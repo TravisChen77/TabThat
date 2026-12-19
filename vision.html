@@ -20,7 +20,12 @@ a {margin-right: 1rem}
 <label>First wire <input type="number" min="0" max="35" value="3" id="first"></label>
 <label>Last wire <input type="number" min="1" max="36" value="12" id="last"></label>
 <button id="undo">Undo</button> <button id="reset">Clear</button>
-<p>The nut is wire 0. Choose two wires far apart.</p>
+<p>The nut is wire 0. Choose two visible wires far apart. A partial neck is fine.</p>
+<div id="selection" hidden>
+<label>Start tracking at frame <output id="frameNumber">0</output>
+<input type="range" min="0" value="0" id="seek"></label>
+<small>Pick the earliest clear view. Earlier frames stay unknown.</small>
+</div>
 <p id="prompt"></p>
 </div>
 <p id="status" role="status"></p>
@@ -35,8 +40,8 @@ a {margin-right: 1rem}
 <script>
 const el=id=>document.getElementById(id)
 const canvas=el('frame'), ctx=canvas.getContext('2d'), player=el('player')
-const img=new Image(), points=[]
-let key=null,busy=false,filename=''
+const points=[], seek=el('seek')
+let key=null,busy=false,filename='',img=new Image(),frameIndex=0
 const statusText=s=>el('status').textContent=s
 const frets=()=>[el('first').valueAsNumber,el('last').valueAsNumber]
 function refresh(){
@@ -65,7 +70,7 @@ function refresh(){
 }
 function edit(){
  player.pause();player.hidden=true;canvas.hidden=!key
- if(key)statusText(filename+' · First frame')
+ if(key)statusText(filename+' · Frame '+frameIndex)
  refresh()
 }
 async function post(url,body,json=false){
@@ -83,12 +88,31 @@ async function upload(file){
  try{
   const body=new FormData();body.append('video',file)
   const result=await post('/upload',body)
-  img.src='/files/'+result.id+'/frame.png';await img.decode()
+  const preview=new Image()
+  preview.src='/files/'+result.id+'/frame.png';await preview.decode()
+  img=preview
+  frameIndex=0;seek.max=Math.max(0,result.frames-1);seek.value=0
+  el('selection').hidden=result.frames<2;el('frameNumber').value=0
   key=result.id;filename=file.name;points.length=0
   canvas.width=img.width;canvas.height=img.height
   el('exports').hidden=true;edit()
  }catch(e){statusText(e.message)}
  finally{busy=false;refresh()}
+}
+seek.oninput=()=>el('frameNumber').value=seek.value
+seek.onchange=async()=>{
+ if(!key||busy)return
+ const index=seek.valueAsNumber
+ busy=true;refresh();statusText('Loading calibration frame…')
+ try{
+  const preview=new Image()
+  preview.src='/frame/'+key+'/'+index;await preview.decode()
+  img=preview;frameIndex=index;points.length=0
+  el('exports').hidden=true;edit()
+ }catch(e){
+  seek.value=frameIndex;el('frameNumber').value=frameIndex
+  statusText('Cannot read that frame. Choose another.')
+ }finally{busy=false;refresh()}
 }
 el('file').onchange=e=>{upload(e.target.files[0])}
 el('stage').ondragover=e=>e.preventDefault()
@@ -108,7 +132,7 @@ el('run').onclick=async()=>{
  const tick=()=>statusText('Tracking and encoding… '+Math.floor((Date.now()-start)/1000)+' s')
  tick();const timer=setInterval(tick,1000)
  try{
-  const body={corners:points,frets:frets()}
+  const body={corners:points,frets:frets(),start_frame:frameIndex}
   const result=await post('/analyze/'+key,JSON.stringify(body),true)
   const path='/files/'+result.id+'/'
   player.src=el('movie').href=path+'annotated.mp4'

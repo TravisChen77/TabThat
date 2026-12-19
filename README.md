@@ -1,47 +1,47 @@
 # TabThat
 
-Turn one clean solo guitar recording into a draft tab using audio alone. The local FastAPI app accepts MP4, MOV, WAV and MP3 up to 120 seconds.
+Make and correct a draft guitar tab from one clean performance up to two minutes long. The local FastAPI editor takes MP4, MOV, WAV or MP3, with optional hand-position estimates from the separate vision tool. Standard tuning only.
 
-## Run
+## Start the editor
 
-From this repo on Apple Silicon macOS with Python 3.11 (tested with 3.11.1), run
+Run from the repository root. Tested with Python 3.11 on Apple Silicon macOS.
 
 ```sh
 python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m uvicorn app:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-Open http://127.0.0.1:8000/ and choose a file. For JSON from another terminal run
+Open [TabThat](http://127.0.0.1:8000). For a local dataset, set the following variable **before** starting the server to fill in the sample ID and capo when the filename and file checksum match your manifest.
 
 ```sh
-curl -f -F file=@fixtures/scale.wav http://127.0.0.1:8000/transcribe
+export TABTHAT_MANIFEST="$HOME/Downloads/manifest.csv"
 ```
 
-The pinned environment includes ffmpeg via imageio-ffmpeg and Spotify Basic Pitch 0.4.0 with its packaged ONNX model. Optional backend warnings about TensorFlow, TFLite or Core ML conversion are expected. No training or API key is needed.
+Use trusted files on localhost. Uploads go to temporary storage, and editor changes live in the current page until exported. No training, external transcription service or API key is required. The audio environment includes ffmpeg via imageio-ffmpeg and the ONNX version of Spotify Basic Pitch. Warnings about other model runtimes are expected.
 
-## Reproduce the evaluation
+## Review a recording
 
-With the virtual environment active, run
+1. Choose the file. Leave capo blank for the manifest value (otherwise 0), or enter the physical capo fret. String 1 is high E. Fret 0 is open relative to the capo. The physical fret limit is 19.
+2. For audio alone, press **Transcribe**. For visual guidance, first use [TabThat Vision](VISION.md) in its separate Python environment. Under **Optional vision hints**, attach its JSONL for the same recording. Alternatively, save it as `out/vision/TT-####.jsonl` and check **Use saved analysis** with the manifest configured. Attached files take precedence. The editor checks the recording checksum when present. Older JSONL lacks this check.
+3. Select a fret to hear about 1.5 seconds of the original audio beginning up to half a second before the attack. Use the arrow keys to step through notes. Expand the video preview if the browser supports the codec. Yellow indicates model activation below 0.5. Use **Next low score** to jump to uncertain notes.
+4. Cycle through available string choices, edit timing and position, or delete a note. Use **Add to chord** for a missing voice and **Add at playhead** for a missed attack. Review dropped detections separately. Edits reject same-string overlap. Use **Undo** to reverse changes.
+5. Download the current ASCII text, MIDI or annotation JSON. The tab groups attacks on distinct strings within 55 ms of the first onset. MIDI and JSON keep the original timing. JSON requires a sample ID like `TT-0002`. Save drafts under `02-annotations/pending/`. Only after checking the entire performance, check the verification box and save `TT-####.json` under `02-annotations/verified/`. Any edit clears verification.
+
+To get the original predictions directly without the audio preview, run
 
 ```sh
-python synth.py
-python -m unittest -v
-python pipeline.py
+curl -f -F file=@fixtures/scale.wav -F capo=0 http://127.0.0.1:8000/transcribe
 ```
 
-The first command regenerates fixtures/scale.wav and fixtures/riff.wav. The last processes every supported file directly in fixtures/ and writes out/<filename>.json and out/<filename>.txt. Tests check the synthetic reference sequences in synth.py documented in fixtures/README.md.
+## Tests and evaluation
 
-## Read the output
+```sh
+.venv/bin/python -m unittest -v
+.venv/bin/python pipeline.py
+.venv/bin/python evaluate.py --vision-dir out/vision
+```
 
-Times are seconds, pitch is MIDI, string 1 is high E and string 6 is low E. Frets range from 0 to 19. Confidence is Basic Pitch's note activation. Yellow marks scores below 0.5. The JSON lists up to three available fingerings per played note, selected first and then alternatives ranked by movement from the preceding note. Alternatives may affect later notes. Dropped detections include a reason.
+The first command covers the app, exports, scoring, hint handling, fingering and generated polyphonic tests. The second transcribes the bundled fixtures into `out/`. Regenerate those synthetic WAVs with `.venv/bin/python synth.py`. Run the final command only with the matching local manifest and originals. It replaces `EVAL.md` and the selected predictions under `out/day2/`. See [evaluation instructions](EVALUATION.md) for custom paths and a subset. Real recordings, drafts and vision files stay outside Git.
 
-ASCII columns indicate distinct onset times in order. Exactly simultaneous notes share a column. Consult JSON for durations and rhythm. Uploads use temporary files. Run locally with trusted media only.
-
-## Standalone vision prototype
-
-See [VISION.md](VISION.md) for separate setup, interactive fret calibration and annotated video export.
-
-After installing the vision dependencies, start the local browser interface with
-`.venv-vision/bin/python vision_web.py` and open [TabThat Vision](http://127.0.0.1:8001).
+[Engineering report](REPORT.md) · [Per-clip diagnostics](EVAL.md) · [Vision setup and tests](VISION.md)

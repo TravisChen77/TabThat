@@ -1,0 +1,49 @@
+:root { color: #162c30; font: 1rem/1.5 system-ui, sans-serif; }
+main { max-width: 65rem; margin: 2rem auto; padding: 0 1rem; }
+h1, h2 { margin: .4rem 0; letter-spacing: -.025em; overflow-wrap: anywhere; }
+h2 { font-size: 1.2rem; }
+p { margin: .4rem 0; }
+section, #edit { margin-top: 1.2rem; padding-top: 1rem; border-top: 1px solid #c6d3d4; }
+.row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: end; margin: .8rem 0; }
+label, summary, #choices, #stats, #evidence { font-size: .9rem; }
+label { display: block; max-width: 100%; }
+input:not([type=checkbox]), button, select {
+  display: block; max-width: 100%; box-sizing: border-box; font: inherit;
+  padding: .45rem .6rem; border: 1px solid #9aafb0; border-radius: .35rem;
+  background: white; color: inherit; line-height: 1.4;
+}
+input:not([type=checkbox]), select { font-size: 1rem; margin-top: .25rem; }
+input[type=number] { width: 7rem; }
+#fret { width: 5rem; }
+#sample, #export-id { width: 9rem; }
+button, summary { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button:enabled:hover { background: #ecf7f4; }
+button.primary, button.primary:hover, button.note.selected, button.note.selected:hover {
+  background: #065e58; color: white; border-color: transparent;
+}
+button.primary:hover { background: #064a48; }
+#delete, .error { color: #a51230; }
+summary { width: fit-content; color: #065e58; }
+details { margin: .75rem 0; }
+audio, video { display: block; width: 100%; margin: .7rem 0; max-height: 40vh; }
+#tab, pre { overflow: auto; padding: .8rem; background: #f3f7f7; }
+#tab { font: 1.15rem/1.6 ui-monospace, monospace; white-space: nowrap; }
+#tab b { display: inline-block; position: sticky; left: 0; z-index: 1; background: #f3f7f7; }
+#tab span { display: inline-block; width: 3ch; text-align: center; }
+#tab span.active { background: #d2eae7; }
+button.note {
+  display: inline; min-width: 2ch; border: none; border-radius: .2rem; padding: 0;
+  background: #fff; color: #005850; line-height: 1.38; font-weight: bold;
+}
+mark, button.note.low { background: #ffd681; color: #513700; }
+mark { padding: 0 .2rem; }
+button.note:hover { outline: 1px solid #065e58; }
+:focus-visible { outline: 2px solid #0861ac; outline-offset: 1px; }
+#choices { align-self: center; }
+@media (max-width: 600px) {
+  main { margin: .8rem auto; padding: 0 .35rem; }
+  .row { gap: .4rem; }
+  button:not(.note) { font-size: .95rem; padding: .45rem; }
+}
+[hidden] { display: none !important; }

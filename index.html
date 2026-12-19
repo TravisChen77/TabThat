@@ -1,59 +1,106 @@
 <!doctype html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TabThat</title>
-<style>
-body {font: 1rem/1.5 system-ui; max-width: 55rem; margin: 3rem auto; padding: 0 1rem}
-pre {overflow: auto; font-size: 1rem}
-button {padding: .4rem .8rem}
-</style>
-<h1>TabThat</h1>
-<p>Choose a clean solo guitar recording up to 2 minutes long. MP4, MOV, WAV or MP3.</p>
-<form>
-<input required type="file" name="file" accept=".mp4,.mov,.wav,.mp3">
-<button>Transcribe</button>
-</form>
-<p role="status" id="message"></p>
-<section hidden>
-<p>Standard tuning · <mark>Low confidence</mark> (below 0.5)</p>
-<pre id="tab"></pre>
-<details><summary>Notes and ASCII tab (JSON)</summary><pre id="json"></pre></details>
-</section>
-<script>
-const form = document.querySelector('form')
-const results = document.querySelector('section')
-const message = document.querySelector('#message')
-const tab = document.querySelector('#tab')
-form.onsubmit = async event => {
-  event.preventDefault()
-  results.hidden = true
-  form.querySelector('button').disabled = true
-  message.textContent = 'Transcribing…'
-  try {
-    const response = await fetch('/transcribe', {method:'POST', body:new FormData(form)})
-    const data = await response.json()
-    if (!response.ok) throw Error(data.detail)
-    tab.replaceChildren()
-    data.tab.split('\n').forEach((line, row) => {
-      let offset = 0
-      for (const [r, start, length] of data.highlights) {
-        if (r !== row) continue
-        const mark = document.createElement('mark')
-        mark.textContent = line.slice(start, start + length)
-        tab.append(line.slice(offset, start), mark)
-        offset = start + length
-      }
-      tab.append(line.slice(offset) + '\n')
-    })
-    document.querySelector('#json').textContent = JSON.stringify(data, null, 2)
-    message.textContent = data.notes.length + ' notes · ' + data.dropped.length + ' dropped'
-    results.hidden = false
-  } catch (error) {
-    message.textContent = error.message
-  } finally {
-    form.querySelector('button').disabled = false
-  }
-}
-</script>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TabThat · Guitar tab editor</title>
+  <link rel="stylesheet" href="/editor.css">
+  <script src="/editor.js" defer></script>
+</head>
+<body>
+<main>
+  <h1>TabThat</h1>
+  <form id="upload">
+    <p>Choose a solo guitar recording up to two minutes long. MP4, MOV, WAV or MP3.</p>
+    <div class="row">
+      <label>Recording<input required id="file" type="file" name="file" accept=".mp4,.mov,.wav,.mp3"></label>
+      <label>Capo<input id="capo" type="number" name="capo" min="0" max="19" placeholder="Auto or 0"></label>
+      <label>Sample ID<input id="sample" name="sample_id" pattern="TT-[0-9]{4}" placeholder="TT-0001" title="TT followed by a hyphen and four digits, or leave blank"></label>
+      <button class="primary" id="transcribe">Transcribe</button>
+    </div>
+    <details>
+      <summary>Optional vision hints</summary>
+      <label><input type="checkbox" name="saved_hints" id="saved-hints"> Use saved analysis from <code>out/vision</code> for this manifest clip</label>
+      <label>Or attach TabThat Vision JSONL for this recording<input id="vision" type="file" name="vision" accept=".jsonl"></label>
+      <p>In the vision environment, run <code>python vision_web.py</code>, calibrate the same clip and download the JSONL. Skip this if the neck is hard to see.</p>
+    </details>
+  </form>
+  <p role="status" id="message"></p>
+
+  <section id="results" hidden>
+    <h2 id="title"></h2>
+    <p id="stats"></p>
+    <p id="evidence"></p>
+    <audio id="audio" controls preload="auto" aria-label="Original audio"></audio>
+    <details id="watch" hidden>
+      <summary>Watch the fretting hand during playback</summary>
+      <video id="video" muted playsinline preload="metadata"></video>
+    </details>
+    <p>Play a note by selecting its fret. <mark>Yellow</mark> marks model scores below 0.5. Frets are relative to the capo.</p>
+    <div id="tab" aria-label="Editable guitar tab" role="group"></div>
+    <div id="tools" class="row">
+      <button id="prev" title="Left arrow">← Previous</button>
+      <button id="replay" title="Space">Replay</button>
+      <button id="next" title="Right arrow">Next →</button>
+      <button id="uncertain">Next low score</button>
+      <button id="add">Add to chord</button>
+      <button id="insert">Add at playhead</button>
+      <button id="undo">Undo</button>
+    </div>
+
+    <form id="edit">
+      <strong id="selection"></strong>
+      <div class="row">
+        <label>String<select id="string">
+          <option value="1">1 · high E</option>
+          <option value="2">2 · B</option>
+          <option value="3">3 · G</option>
+          <option value="4">4 · D</option>
+          <option value="5">5 · A</option>
+          <option value="6">6 · low E</option>
+        </select></label>
+        <label>Fret<input required id="fret" type="number" min="0" max="19"></label>
+        <label>Start (s)<input required id="start" type="number" min="0" step="any"></label>
+        <label>End (s)<input required id="end" type="number" min="0" step="any"></label>
+        <button id="apply" class="primary">Apply</button>
+        <button type="button" id="cancel" hidden>Cancel</button>
+      </div>
+      <div class="row">
+        <button type="button" id="cycle">Cycle fingering</button>
+        <button type="button" id="delete">Delete note</button>
+        <span id="choices"></span>
+      </div>
+    </form>
+    <p role="status" id="feedback"></p>
+    <details id="review" hidden>
+      <summary>Review dropped detections</summary>
+      <div class="row">
+        <select id="dropped" aria-label="Dropped detection"></select>
+        <button id="hear">Listen</button>
+        <button id="restore">Edit as new note</button>
+      </div>
+    </details>
+    <details>
+      <summary>Keyboard shortcuts</summary>
+      <p>Use ← and → to step through notes. Space replays the selection while the tab has focus. Press Enter in a field to apply changes.</p>
+    </details>
+
+    <section id="exports">
+      <h2>Export</h2>
+      <div class="row">
+        <button data-download="txt">Tab (.txt)</button>
+        <button data-download="mid">MIDI (.mid)</button>
+        <label>Sample ID for JSON<input id="export-id" required pattern="TT-[0-9]{4}" placeholder="TT-0001" title="Use TT- followed by four digits"></label>
+        <button data-download="json">Draft JSON</button>
+      </div>
+      <label><input type="checkbox" id="verified"> I checked every note, timing and fingering against the recording. Export JSON as verified.</label>
+      <p id="export-status" role="status"></p>
+      <details>
+        <summary>Original model predictions and dropped notes</summary>
+        <pre id="json"></pre>
+      </details>
+    </section>
+  </section>
+</main>
+</body>
 </html>

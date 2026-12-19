@@ -1,0 +1,141 @@
+import csv
+import hashlib
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from mido import MidiFile
+
+from app import app
+from fingering import TUNING
+from hints import apply_hints
+from pipeline import render, transcribe
+from synth import BRIGHT_CHORDS, CHORDS, generate_bright_chords, generate_chords
+
+client = TestClient(app)
+
+
+class ChordTests(unittest.TestCase):
+    def test_strums_with_staggered_onsets_and_staccato(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'strums.wav'
+            for spread, duration in ((.006, .52), (0, .50), (.003, .19)):
+                with self.subTest(spread=spread, duration=duration):
+                    generate_chords(path, spread, duration)
+                    data = transcribe(path)
+                    notes = data['notes']
+                    matched = 0
+                    release = [0.] * 6
+                    for n in notes:
+                        s = n['string'] - 1
+                        self.assertLessEqual(release[s], n['start'])
+                        release[s] = n['end']
+                        self.assertEqual(n['pitch'], TUNING[s] + n['fret'])
+                    for i, chord in enumerate(CHORDS):
+                        onset = i + .3
+                        voices = [n for n in notes if abs(n['start']-onset) < .08]
+                        self.assertEqual(len({n['column'] for n in voices}), 1)
+                        for j, pitch in enumerate(chord):
+                            matched += any(n['pitch'] == pitch and
+                                           abs(n['start']-onset-j*spread) <= .05 for n in voices)
+                    self.assertGreaterEqual(matched, 41)
+                    self.assertLessEqual(len(notes) - matched, 1)
+
+    def test_bright_strums_keep_octave_doubles_and_reduce_harmonics(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'bright.wav'
+            generate_bright_chords(path)
+            data = transcribe(path)
+        expected = [(.3+i+.008*k, p) for i, pitches in enumerate(BRIGHT_CHORDS)
+                    for k, p in enumerate(pitches)]
+        hits = sum(any(abs(t-n['start']) <= .05 and p == n['pitch'] for n in data['notes'])
+                   for t, p in expected)
+        self.assertGreaterEqual(hits, 46)
+        self.assertLessEqual(len(data['notes'])-hits, 5)
+        self.assertTrue(any(d['reason'] == 'possible harmonic' for d in data['dropped']))
+
+    def test_strum_columns_do_not_hide_repeated_strings_or_chain(self):
+        notes = [dict(start=t, fret=2, string=s) for t, s in
+                 [(0, 1), (.04, 2), (.08, 3), (.09, 3)]]
+        self.assertEqual([n['column'] for n in render(notes, [])['notes']], [0, 0, 1, 2])
+
+    def test_manifest_capo_and_playback(self):
+        path = Path('fixtures/scale.wav')
+        checksum = hashlib.md5(path.read_bytes()).hexdigest()
+        with TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest.csv'
+            with manifest.open('w') as f:
+                writer = csv.writer(f)
+                writer.writerow(['Sample ID','Checksum','Original filename','Capo position','Tuning'])
+                writer.writerow(['TT-0001',checksum,path.name,5,'Standard'])
+            with patch.dict(os.environ, TABTHAT_MANIFEST=str(manifest)):
+                result = client.post('/transcribe', files={'file': (path.name, path.read_bytes())},
+                                     data={'include_audio': True}).json()
+            self.assertEqual(result['sample_id'], 'TT-0001')
+            self.assertEqual(result['capo'], 5)
+            self.assertTrue(result['audio_url'].startswith('data:audio/wav;base64,UklG'))
+            for n in result['notes']:
+                self.assertEqual(n['pitch'], TUNING[n['string']-1]+5+n['fret'])
+            self.assertFalse(result['verified'])
+
+
+class VisionHintTests(unittest.TestCase):
+    def test_occlusion_and_crops(self):
+        r = dict(absolute=True, low=6, high=9, confidence=.9)
+        frame = dict(mode='manual', hand_fret_range=r,
+                     wires=[dict(number=x, supported=True) for x in (3, 12)])
+        frames = [dict(frame, time_s=i*.033) for i in range(11)]
+        frames[0].update(source_checksum='abc', time_s=-.002)
+        notes = [dict(start=i*.033) for i in [1, 3, 5, 7, 9]]
+        frames[3]['hand_fret_range'] = None
+        frames[5]['wires'] = [dict(number=1, supported=True)]
+        frames[7]['hand_fret_range'] = dict(r, confidence=.2)
+        frames[9]['hand_fret_range'] = dict(r, absolute=False)
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'hints.jsonl'
+            p.write_text('\n'.join(map(json.dumps, frames)))
+            apply_hints(notes, p, 'abc', 1.)
+            self.assertEqual(['hand_range' in n for n in notes], [True, False, False, False, False])
+            with self.assertRaises(ValueError):
+                apply_hints(notes, p, 'wrong', 1.)
+
+
+class ExportTests(unittest.TestCase):
+    def setUp(self):
+        self.data = dict(capo=5, sample_id='TT-0002', duration_s=2, source_filename='clip.mov',
+                         source_checksum='a'*32, notes=[
+                             dict(string=2, fret=5, start=.2, end=1., pitch=69),
+                             dict(string=1, fret=0, start=.22, end=.8, pitch=69)])
+
+    def export(self, fmt):
+        return client.post('/export?format=' + fmt, json=self.data)
+
+    def test_midi_unisons_independent_channels_and_time(self):
+        midi = MidiFile(file=BytesIO(self.export('mid').content))
+        self.assertAlmostEqual(midi.length, 1.)
+        self.assertEqual([(m.type, m.note, m.channel, m.time) for m in midi.tracks[0]
+                          if not m.is_meta], [('note_on',69,1,200), ('note_on',69,0,20),
+                                              ('note_off',69,0,580), ('note_off',69,1,200)])
+
+    def test_annotation_verification_opt_in(self):
+        self.assertFalse(self.export('json').json()['verified'])
+        self.data['verified'] = True
+        annotation = self.export('json').json()
+        self.assertTrue(annotation['verified'])
+        self.assertEqual(annotation['schema_version'], '1.0')
+        self.assertEqual(annotation['notes'][0], dict(start_s=.2, end_s=1., string=2, fret=5))
+        self.data['sample_id'] = None
+        self.assertEqual(self.export('json').status_code, 400)
+        self.assertEqual(self.export('txt').text.splitlines()[:2], ['e|0--|', 'B|5--|'])
+
+    def test_invalid_edits(self):
+        for note in [dict(string=2, fret=5), dict(fret=15, pitch=84),
+                     dict(pitch=70), dict(end=3), dict(end=.1)]:
+            with self.subTest(note=note):
+                self.data['notes'][1] = dict(string=1, fret=0, start=.22, end=.8, pitch=69) | note
+                self.assertEqual(self.export('mid').status_code, 422)

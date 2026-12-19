@@ -8,12 +8,14 @@ run from a logged-in desktop session with OpenGL available.
 python3.11 -m venv .venv-vision
 source .venv-vision/bin/activate
 python -m pip install -r requirements-vision.txt
+python -m unittest -v vision_tests
 python vision_web.py
 ```
 
 Open [TabThat Vision](http://127.0.0.1:8001) and drop a trusted local video
-under 512 MB onto the page. Enter two known wire numbers and click the four
-points on the first frame as prompted. Select Analyze video and keep the page
+under 512 MB onto the page. Pick the earliest frame where two numbered fret
+wires are clearly visible. The slider lets you skip an obscured introduction.
+Enter the two numbers and click four points as prompted. Select Analyze video and keep the page
 open during processing. Play or scrub the silent preview, then download the
 MP4, JSONL and calibration JSON before leaving the page. Reuse that JSON with
 the CLI below.
@@ -27,13 +29,21 @@ at a time. It is separate from the audio app.
 
 ```sh
 python vision.py take.mp4 --pick 3 12 --out out/take
+python vision.py take.mp4 --pick 3 12 --start-frame 40 --out out/later
 python vision.py take.mp4 --calibration out/take.calibration.json --out out/replay
 ```
 
 Supply either `--pick` or `--calibration` with a local video. Choose a new output
 prefix for each run. Existing exports with that prefix are overwritten. Start
-with a fixed camera, even lighting, a clear first frame and a close crop of the
-neck and whole fretting hand. Trim introductions and split at camera cuts.
+with a fixed camera and even lighting. Keep enough space for the wrist. Before
+the selected zero-based calibration frame, predictions stay unknown and the
+original timeline is preserved. For camera cuts use separate clips.
+
+Attach the downloaded predictions JSONL in the audio app alongside the same
+original recording. Frame zero contains a `source_checksum` (MD5 of the source
+bytes) for matching with the recording. Older JSONL can lack this field.
+The editor uses supported, stable absolute hand ranges to guide fingering.
+Audio provides pitch and timing, including when no visual evidence survives.
 
 ## Calibrating the fretboard
 
@@ -51,14 +61,17 @@ is wire 0. Neither end of the neck needs to be in view. In the browser or with
 In the command-line picker, press U to undo, Enter to save and process, or
 Escape to cancel. A crossed quadrilateral resets the clicks. This example
 covers frets 4 through 12.
-The browser serves the full-resolution first frame for calibration. The
-browser and CLI both save calibration corners in original video pixels.
+The browser serves the full-resolution selected frame. The browser and CLI
+save calibration corners in original video pixels, along with `start_frame`
+and `auto_orient`. New calibrations request display rotation from OpenCV so
+phone videos appear upright. Calibrations without `auto_orient` retain the
+old decoder default. Re-pick corners if the backend or orientation changes.
 Reuse a calibration with the same source geometry and resolution, including
 when you change the processing size. For headless use supply JSON in
 original pixel coordinates, for example
 
 ```json
-{"corners":[[100,120],[800,90],[810,220],[105,230]],"frets":[3,12],"first_string":6}
+{"corners":[[100,120],[800,90],[810,220],[105,230]],"frets":[3,12],"first_string":6,"start_frame":0,"auto_orient":true}
 ```
 
 The first edge can instead be high E if first_string is 1. Omit first_string
@@ -76,7 +89,8 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   F and S indicate fret and string, with ? for unknown.
 - JSONL has one object per decoded frame. frame is zero-based. time_s uses
   video timestamps with a frame-rate fallback. Use JSONL for synchronization,
-  since the annotated video uses constant nominal FPS.
+  since the annotated video uses constant nominal FPS. Phone videos can
+  have a first presentation timestamp slightly below zero.
 - mode is manual when calibrated geometry is available and unknown during
   tracking gaps.
 - corners, wires and strings describe the tracked region and line endpoints.
@@ -84,8 +98,8 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   landmarks contains 21 smoothed MediaPipe pixel pairs in model order,
   starting with the wrist. Coordinates originate at the upper left.
 - fingers contains index, middle, ring and pinky. xy is the tip in pixels.
-  uv is normalized within the rectified span. visible indicates a model
-  estimate for the hand, not independent proof each tip was visible.
+  uv is normalized within the rectified span. visible indicates an in-frame
+  model estimate for the tip. Occlusions can still fool the model.
   Missing hands yield null coordinates and unknown classifications.
 - A possible contact includes relative_fret and the numbered fret.
   string requires nearby string evidence. Confidence is a heuristic score
@@ -94,16 +108,17 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   The tool cannot infer sounding notes, open strings or barre coverage.
 - `hand_fret_range` projects the index finger landmarks and maps them to
   fractional frets using adjacent wire spacing. It discards landmarks
-  outside the frame plus a 2% margin and points more than two frets from
+  outside the frame and points more than two frets from
   the median. If fewer than two points survive, it tries the middle, ring,
   then pinky and shifts the inferred range down by one, two, or three frets.
   With a usable finger, `low` starts half a fret below the lowest point
   after that adjustment, and `high` starts 3.5 frets above `low`.
-- Two-sided ranges are clipped to frets 0–19 and to within three frets of
+- Ranges are clipped to frets 0–19 and to within three frets of
   the calibrated end wires. `center` is the midpoint after clipping.
-  Estimates entirely beyond the extrapolation limits report a one-sided
-  bound at the corresponding limit. The opposite bound and `center` are
-  `null` in those records. The video highlights two-sided ranges.
+  Fingers entirely beyond that zone or far from the neck are skipped.
+  Hand ranges and contact estimates need at least two observed wire
+  anchors separated by a quarter of the calibrated wire count. Precise
+  contact also requires support for at least one adjacent wire.
 - Range confidence starts with the fraction of the four landmarks retained
   and falls as their spread exceeds 1.5 frets. Each fallback step multiplies
   confidence by 0.85. Extrapolation confidence decreases linearly to half
@@ -136,23 +151,45 @@ before the tracker keeps the correction. The alignment check counts peaks
 within 16% of local wire spacing against the original formula grid, using
 unsmoothed detections.
 
-MediaPipe runs on the quadrilateral's bounding box expanded by 40% and clipped
-to the frame. Smaller crops are upscaled to 900 pixels on the longer side.
+MediaPipe runs on the quadrilateral's bounding box. Each edge is padded by
+the larger of 20% of that dimension or 1.3 times the greatest neck width
+at either end, clipped to the frame. This includes more of the palm on
+horizontal necks. Smaller crops are upscaled to 900 pixels on the longer side.
 Landmarks map back to full-frame coordinates before a One Euro filter smooths
 each coordinate. Smoothing retains its history across gaps of up to 150 ms.
 Missing frames have no interpolated landmarks.
 
-Fret wires, including the two end wires, use detected peaks within 40% of
+The projected hand hull and out-of-frame image regions are masked before
+detecting wire and string edges. Fret wires use detected peaks within 40% of
 the local spacing. The closest matches are assigned first and the positions
 stay in fret order. Missing wires are interpolated between detections or
 extrapolated at the ends using the relative equal-temperament spacing. The
-tracker takes the median of the last five wire estimates with detections.
+tracker takes the median of the last five wire estimates with enough anchors.
 It keeps that median through frames with no matching peaks and uses the
 formula grid if it has no detection history. Re-anchoring or accepting a quad
 correction clears the history. String positions use horizontal gradients
 near six expected rows.
 
-## Development results
+## Day 2 checks on local clips
+
+The same two physical wires were calibrated on frame zero for each run
+with Jordan's baseline (`ce0da1d`) and the update. Baseline clicks were
+rotated into the decoder's original orientation. Processing used the
+1280-pixel cap. Runs overlapped, so timings are approximate.
+
+| Clip | Wires | Decoded frames | Two-sided range, before → after | Possible fingertip contacts, before → after | Updated seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TT-0002 | 7–14 | 329 | 13 → 156 | 3 → 42 | 23.8 |
+| TT-0003 | 0–11 | 415 | 379 → 401 | 502 → 309 | 30.4 |
+| TT-0022 | 4–11 | 299 | 213 → 296 | 106 → 66 | 20.9 |
+
+Counts measure coverage. Individual contacts can decline with the tighter
+wire checks even when hand coverage improves. On TT-0002, the fretting hand
+was out of view at 3.6 s and the tracker withheld a range. It appeared on
+the neck at 6.5 and 8.4 s. The picking hand stayed near the sound hole in
+these spot checks. No human-verified contact or note accuracy is available.
+
+## Earlier development results
 
 | Clip | Total frames | Board frames | Hand frames | Fret predictions |
 | --- | ---: | ---: | ---: | --- |
@@ -169,4 +206,6 @@ individual frame predictions.
 - Occluded fingertips can be rejected even when the hand is detected.
 - Before ingest downscaling, processing a 15-second 4K clip took about two
   minutes. The pipeline still processes every frame.
-- The vision prototype runs standalone. Fusion with audio onsets is deferred.
+- The analyzer still runs separately. Moving necks, misleading edges or
+  a hidden palm can still yield bad ranges or no hint. Inspect the overlay
+  and omit the JSONL if calibration drifts. Missing hints default to audio.

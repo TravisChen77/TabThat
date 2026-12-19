@@ -31,3 +31,28 @@ class FingeringTests(unittest.TestCase):
         notes, dropped = assign([note(46), note(45, .3)])
         self.assertFalse(dropped)
         self.assertEqual(len({n['string'] for n in notes}), 2)
+
+    def test_capo_uses_relative_frets(self):
+        notes, dropped = assign([note(44), note(45), note(83), note(84)], capo=5)
+        self.assertEqual([n['pitch'] for n in dropped], [44, 84])
+        self.assertEqual([(n['string'], n['fret']) for n in notes], [(6, 0), (1, 14)])
+
+    def test_stronger_note_wins_unplayable_collision(self):
+        soft = dict(note(40), confidence=.2)
+        notes, dropped = assign([soft, note(41, .02)])
+        self.assertEqual([n['pitch'] for n in notes], [41])
+        self.assertEqual(dropped[0]['pitch'], 40)
+
+    def test_dense_chord(self):
+        chord = [note(p, .005*i) for i, p in enumerate([40, 47, 52, 56, 59, 64])]
+        notes, dropped = assign(chord)
+        self.assertFalse(dropped)
+        self.assertEqual([n['fret'] for n in notes], [0, 2, 2, 1, 0, 0])
+        for n in notes:
+            self.assertEqual(len(n['candidates']), 1)  # Other strings in use.
+
+    def test_vision_soft_prior_preserves_sound_and_open_option(self):
+        notes, _ = assign([dict(note(64), hand_range=(8, 10, .95))])
+        self.assertEqual((notes[0]['string'], notes[0]['fret']), (3, 9))
+        self.assertTrue(notes[0]['vision_used'])
+        self.assertIn({'string': 1, 'fret': 0}, notes[0]['candidates'])

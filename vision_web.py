@@ -11,7 +11,7 @@ from uuid import uuid4
 import cv2
 import imageio_ffmpeg
 import numpy as np
-from flask import Flask, abort, request, send_file
+from flask import Flask, Response, abort, request, send_file
 
 import vision
 
@@ -43,6 +43,7 @@ def upload():
     source = folder / "input.video"
     request.files["video"].save(source)
     cap = cv2.VideoCapture(str(source))
+    cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
     try:
         # Keep the calibration image in the decoded video's original pixels.
         ok, frame = cap.read()
@@ -70,6 +71,25 @@ def files(key, name):
     )
 
 
+@app.get("/frame/<uuid:key>/<int:index>")
+def calibration_frame(key, index):
+    source = root / str(key) / "input.video"
+    if not source.is_file():
+        abort(404)
+    cap = cv2.VideoCapture(str(source))
+    cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
+    try:
+        if index >= cap.get(cv2.CAP_PROP_FRAME_COUNT):
+            abort(404)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, index)
+        ok, frame = cap.read()
+        if not ok:
+            abort(404)
+        return Response(cv2.imencode(".png", frame)[1].tobytes(), mimetype="image/png")
+    finally:
+        cap.release()
+
+
 @app.post("/analyze/<uuid:key>")
 def analyze(key):
     source = root / str(key) / "input.video"
@@ -78,6 +98,9 @@ def analyze(key):
     body = request.get_json(silent=True)
     if not isinstance(body, dict) or "corners" not in body or "frets" not in body:
         return {"error": "Calibration requires four corners and two fret numbers."}, 400
+    start_frame = body.get("start_frame", 0)
+    if type(start_frame) is not int or start_frame < 0:
+        return {"error": "Choose an available calibration frame."}, 400
     frets = body["frets"]
     if (
         not isinstance(frets, list)
@@ -114,7 +137,8 @@ def analyze(key):
     calibration = folder / "calibration.json"
     # Pass the browser clicks through unchanged. vision.run scales its own copy.
     calibration.write_text(
-        json.dumps(dict(frets=frets, corners=corners, first_string=6))
+        json.dumps(dict(frets=frets, corners=corners, first_string=6,
+                        start_frame=start_frame, auto_orient=True))
     )
     prefix = folder / "predictions"
     try:

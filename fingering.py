@@ -1,39 +1,107 @@
-"""Standard tuning, string 1 = high E. Times are half-open intervals."""
+"""Standard tuning. All intervals are half-open. String 1 is high E."""
 TUNING = (64, 59, 55, 50, 45, 40)
+STRUM_S = .055
+MAX_FRET = 19
 
 
-def assign(events):
-    # State: string release times and previous fret/string. Minimize
-    # dropped count first, then movement. Share linked paths across states.
-    states = {((0,) * 6, None, None): ((0, 0), None)}
-    for note in sorted(events, key=lambda n: n['start']):
-        choices = [(s, note['pitch'] - p) for s, p in enumerate(TUNING)
-                   if 0 <= note['pitch'] - p <= 19]
+def choices(pitch, capo):
+    return [(s, pitch - p - capo) for s, p in enumerate(TUNING, 1)
+            if capo <= pitch - p <= MAX_FRET]
+
+
+def movement(string, fret, previous, active, hint, capo):
+    # Open strings may ring through changes of hand position.
+    cost = .05 * fret
+    if previous:
+        last_string, last_fret = previous
+        cost += .2 * abs(string - last_string)
+        if fret and last_fret:
+            cost += abs(fret - last_fret)
+        elif last_fret or fret:
+            cost += 2.0  # A string change via an open note needs no long slide.
+    if fret:
+        for other_fret in active:
+            if other_fret:
+                span = abs(other_fret - fret)
+                cost += .4 * span + 5 * max(0, span - 4)
+    if hint:
+        # Absolute wire numbers. A hand in a high position doesn't rule out
+        # open strings. Even a bad prior can never change the sounding pitch.
+        low, high, weight = hint
+        distance = max(low - fret - capo, fret + capo - high, 0)
+        cost += weight * (1.5 if not fret else min(4, 1.5 * distance))
+    return cost
+
+
+def assign(events, capo=0):
+    if type(capo) is not int or not 0 <= capo <= MAX_FRET:
+        raise ValueError('Capo must be an integer from 0 to 19.')
+    # Bounded dynamic programming. Track both release times and active frets
+    # so simultaneous fingers are costed together. A speculative second-pass
+    # voice can be left for review when it would distort the main voicing.
+    # Ordinary detections take priority, then strength, then movement.
+    states = {((None,) * 6, None): ((0, 0, 0), None)}
+    for note in sorted(events, key=lambda n: (n['start'], n['pitch'])):
+        options = choices(note['pitch'], capo)
         following = {}
 
-        def keep(key, cost, row):
+        def keep(key, cost, choice):
             if key not in following or cost < following[key][0]:
-                following[key] = cost, (path, row)
+                following[key] = cost, (path, note, choice)
 
-        for (ends, prev, last), ((lost, cost), path) in states.items():
-            free = tuple(t if t > note['start'] else 0 for t in ends)
-            ranked = sorted(((0 if prev is None else abs(f - prev))
-                             + (0 if last is None else .2 * abs(s - last))
-                             + .05 * f, s, f)
-                            for s, f in choices if not free[s])
-            keep((free, prev, last), (lost + 1, cost),
-                 dict(note, reason='string conflict' if choices else 'out of range'))
-            for delta, s, f in ranked:
-                updated = free[:s] + (note['end'],) + free[s+1:]
-                options = [(s, f)] + [(i, j) for _, i, j in ranked if i != s]
-                row = dict(note, string=s+1, fret=f, candidates=[
-                    dict(string=i+1, fret=j) for i, j in options[:3]])
-                keep((updated, f, s), (lost, cost + delta), row)
-        # Bound memory and work for dense polyphonic detections.
-        states = dict(sorted(following.items(), key=lambda x: x[1][0])[:64])
+        for (occupied, prev), ((lost, strength, cost), path) in states.items():
+            live = tuple(x if x and x[0] > note['start'] else None for x in occupied)
+            active = [x[1] for x in live if x]
+            if note.get('recovered'):
+                # A weak extra voice is worth a short shift, never a large stretch.
+                skip = (lost, strength, cost + 10 + 20 * note['confidence'])
+            else:
+                skip = (lost + 1, strength + note['confidence'], cost)
+            keep((live, prev), skip, None)
+            for string, fret in options:
+                if live[string-1]:
+                    continue
+                delta = movement(string, fret, prev, active, note.get('hand_range'), capo)
+                updated = live[:string-1] + ((note['end'], fret),) + live[string:]
+                keep((updated, (string, fret)), (lost, strength, cost + delta), (string, fret))
+        states = dict(sorted(following.items(), key=lambda x: x[1][0])[:96])
+
     _, path = min(states.values(), key=lambda x: x[0])
     played, dropped = [], []
     while path:
-        path, row = path
-        (dropped if 'reason' in row else played).append(row)
-    return played[::-1], dropped[::-1]
+        path, note, choice = path
+        if choice:
+            played.append(dict(note, string=choice[0], fret=choice[1],
+                               vision_used=bool(note.get('hand_range'))))
+        else:
+            if not choices(note['pitch'], capo):
+                reason = 'out of range'
+            else:
+                reason = 'uncertain chord tone' if note.get('recovered') else 'string conflict'
+            dropped.append(dict(note, reason=reason))
+    played.reverse()
+    add_alternatives(played, capo)
+    return played, dropped[::-1]
+
+
+def add_alternatives(played, capo):
+    """Keep only alternatives compatible with the entire chosen voicing."""
+    prior = None
+    overlaps = [[] for _ in played]
+    live = []
+    for i, n in enumerate(played):
+        live = [j for j in live if played[j]['end'] > n['start']]
+        for j in live:
+            overlaps[i].append(played[j])
+            overlaps[j].append(n)
+        live.append(i)
+
+    for n, others in zip(played, overlaps):
+        busy = {x['string'] for x in others}
+        active = [x['fret'] for x in others]
+        choice = (n['string'], n['fret'])
+        hint = n.pop('hand_range', None)
+        ranked = sorted(choices(n['pitch'], capo), key=lambda pos: (
+            pos != choice, movement(*pos, prior, active, hint, capo)))
+        n['candidates'] = [dict(string=s, fret=f) for s, f in ranked if s not in busy][:3]
+        prior = choice
