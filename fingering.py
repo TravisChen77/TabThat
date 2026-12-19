@@ -1,6 +1,9 @@
 """Standard tuning. All intervals are half-open. String 1 is high E."""
 TUNING = (64, 59, 55, 50, 45, 40)
 STRUM_S = .055
+# Detected ends include decay beyond finger occupancy. This window covers
+# chord strums and lets later attacks replace ring-out.
+OCCUPANCY_S = 0.25
 MAX_FRET = 19
 
 
@@ -29,7 +32,7 @@ def movement(string, fret, previous, active, hint, capo):
         # open strings. Even a bad prior can never change the sounding pitch.
         low, high, weight = hint
         distance = max(low - fret - capo, fret + capo - high, 0)
-        cost += weight * (1.5 if not fret else min(4, 1.5 * distance))
+        cost += weight * (1.5 if not fret else min(12, 1.5 * distance**2))
     return cost
 
 
@@ -43,6 +46,7 @@ def assign(events, capo=0):
     states = {((None,) * 6, None): ((0, 0, 0), None)}
     for note in sorted(events, key=lambda n: (n['start'], n['pitch'])):
         options = choices(note['pitch'], capo)
+        release = min(note['end'], note['start'] + OCCUPANCY_S)
         following = {}
 
         def keep(key, cost, choice):
@@ -62,16 +66,22 @@ def assign(events, capo=0):
                 if live[string-1]:
                     continue
                 delta = movement(string, fret, prev, active, note.get('hand_range'), capo)
-                updated = live[:string-1] + ((note['end'], fret),) + live[string:]
+                updated = live[:string-1] + ((release, fret),) + live[string:]
                 keep((updated, (string, fret)), (lost, strength, cost + delta), (string, fret))
         states = dict(sorted(following.items(), key=lambda x: x[1][0])[:96])
 
     _, path = min(states.values(), key=lambda x: x[0])
     played, dropped = [], []
+    next_onset = {}
     while path:
         path, note, choice = path
         if choice:
-            played.append(dict(note, string=choice[0], fret=choice[1],
+            # Backtracking visits later attacks first. Let each string ring
+            # until its detected end or the next attack on that string.
+            string, fret = choice
+            end = min(note['end'], next_onset.get(string, note['end']))
+            next_onset[string] = note['start']
+            played.append(dict(note, string=string, fret=fret, end=end,
                                vision_used=bool(note.get('hand_range'))))
         else:
             if not choices(note['pitch'], capo):

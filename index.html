@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TabThat · Guitar tab editor</title>
   <link rel="stylesheet" href="/editor.css">
-  <script src="/editor.js" defer></script>
+  <script src="/editor.js?v=tab-playback-2" defer></script>
 </head>
 <body>
 <main>
@@ -31,14 +31,20 @@
     <h2 id="title"></h2>
     <p id="stats"></p>
     <p id="evidence"></p>
-    <audio id="audio" controls preload="auto" aria-label="Original audio"></audio>
+    <p id="recording-label">Original recording</p>
+    <audio id="audio" controls preload="auto" aria-labelledby="recording-label"></audio>
     <details id="watch" hidden>
       <summary>Watch the fretting hand during playback</summary>
       <video id="video" muted playsinline preload="metadata"></video>
     </details>
-    <p>Play a note by selecting its fret. <mark>Yellow</mark> marks model scores below 0.5. Frets are relative to the capo.</p>
+    <p>Select a fret to play a note. <mark>Yellow</mark> marks model scores below 0.5. Frets are relative to the capo.</p>
     <div id="tab" aria-label="Editable guitar tab" role="group"></div>
     <div id="tools" class="row">
+      <button type="button" id="play-tab" class="primary" disabled>Play tab (Synth)</button>
+      <div id="playback-mode" role="group" aria-label="Playback mode">
+        <label><input type="radio" name="playback-mode" id="synth" checked> Synth</label>
+        <label><input type="radio" name="playback-mode"> Original</label>
+      </div>
       <button id="prev" title="Left arrow">← Previous</button>
       <button id="replay" title="Space">Replay</button>
       <button id="next" title="Right arrow">Next →</button>

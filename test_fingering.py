@@ -28,9 +28,18 @@ class FingeringTests(unittest.TestCase):
         self.assertEqual(dropped[0]['pitch'], 39)
 
     def test_reassign_for_sustained_note(self):
-        notes, dropped = assign([note(46), note(45, .3)])
+        notes, dropped = assign([note(46), note(45, .24)])
         self.assertFalse(dropped)
         self.assertEqual(len({n['string'] for n in notes}), 2)
+
+    def test_ring_out_ends_only_when_the_same_string_is_replayed(self):
+        events = [note(40), note(45, .02), note(42, .25), note(43, .65)]
+        notes, dropped = assign(events)
+        self.assertFalse(dropped)
+        self.assertEqual([(n['string'], n['end']) for n in notes],
+                         [(6, .25), (5, 1), (6, .65), (6, 1)])
+        for n in notes:
+            self.assertEqual(n['candidates'][0], dict(string=n['string'], fret=n['fret']))
 
     def test_capo_uses_relative_frets(self):
         notes, dropped = assign([note(44), note(45), note(83), note(84)], capo=5)

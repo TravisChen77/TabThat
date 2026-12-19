@@ -5,6 +5,8 @@ h2 { font-size: 1.2rem; }
 p { margin: .4rem 0; }
 section, #edit { margin-top: 1.2rem; padding-top: 1rem; border-top: 1px solid #c6d3d4; }
 .row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: end; margin: .8rem 0; }
+#playback-mode { display: flex; gap: .6rem; align-self: center; }
+#playback-mode input { display: inline; margin: 0; vertical-align: middle; }
 label, summary, #choices, #stats, #evidence { font-size: .9rem; }
 label { display: block; max-width: 100%; }
 input:not([type=checkbox]), button, select {
