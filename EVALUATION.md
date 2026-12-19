@@ -1,0 +1,37 @@
+# Evaluate recordings
+
+Run from the repository root in the audio environment. Use the CSV export of the dataset manifest and a local folder of the matching original files.
+
+```sh
+source .venv/bin/activate
+python evaluate.py \
+  --manifest "$HOME/Downloads/manifest.csv" \
+  --raw "$HOME/Downloads/guitar sample videos" \
+  --output out/day2 \
+  --verified 02-annotations/verified \
+  --report EVAL.md
+```
+
+These are the defaults. Use `--ids TT-0002 TT-0014` for a subset and `--vision-dir out/vision` to supply optional `TT-####.jsonl` files for the same recordings. Missing vision files leave the audio path active. For an independent comparison, choose distinct output directories and report filenames for each run.
+
+Each manifest row needs a unique `Sample ID` such as `TT-0001`, a basename in `Original filename`, the MD5 digest in `Checksum`, `Standard` in `Tuning`, and `None` or a fret number in `Capo position`. A checksum mismatch stops processing before transcribing that file. Files from earlier rows may already have been written.
+
+Each run replaces the selected `TT-####.json` predictions and report. Keep the output separate from the originals and verified references. Draft JSON includes timing, per-note candidates and confidence, source identity, and `"verified": false`. Keep these files local. The Markdown report uses sample IDs and aggregate counts per clip.
+
+## Score a reviewed clip
+
+1. In the editor, transcribe the same recording with its exact sample ID and capo. Review the entire clip including missed notes, extra notes, onset times and string assignments.
+2. Export the human-verified annotation as `02-annotations/verified/TT-####.json`. A draft in that folder cannot supply a score.
+3. Rerun the command. A missing or mismatched reference is flagged in the table and excluded from scoring. Blank scores should never be interpreted as zero errors.
+
+References must carry `verified: true`, schema version `1.0` and the matching sample ID, filename, checksum, tuning and capo. String 1 is high E. Fret 0 is open relative to the capo. The scorer rejects impossible fret numbers, invalid timings and overlapping notes on the same string.
+
+## How to read the scores
+
+- Pitch shows the percentage of verified notes recovered at the correct sounding pitch within 50 ms of the annotated onset. Each note can match once. The scorer maximizes the number of matches per pitch, then minimizes total onset error. Equal-time unisons favor exact placement.
+- Chord pitch measures the same recovery rate over individual notes in annotated chords only. A group starts at the first onset and admits distinct strings within 55 ms. A repeated string or a later onset starts a new group. Groups with fewer than two notes are excluded. This cannot distinguish every fast arpeggio from a strum.
+- String/fret shows the percentage of **all** verified notes that also matched the exact string and capo-relative fret.
+- Spurious/min counts unmatched played predictions per minute of decoded audio. Missed counts unmatched verified notes. A wrong pitch can contribute both.
+- Scores ignore note release timing. Empty verified clips have undefined percentages and can still expose extra notes.
+
+Without verified annotations the report contains diagnostics only. Low activation, dropped notes and predicted chord sizes help select segments to review. They cannot establish accuracy.

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TabThat · Vision</title>
+<style>
+body {font: 1rem/1.5 system-ui; max-width: 55rem; margin: 3rem auto; padding: 0 1rem}
+button {padding: .4rem .8rem}
+canvas, video {width: 100%}
+canvas {cursor: crosshair}
+input[type=number] {width: 4rem}
+a {margin-right: 1rem}
+</style>
+<main id="stage">
+<h1>TabThat Vision</h1>
+<p>Choose or drop a guitar video up to 512 MB.</p>
+<input type="file" id="file" accept="video/*,.mov,.mkv" aria-label="Guitar video">
+<button id="run" disabled>Analyze video</button>
+<div>
+<label>First wire <input type="number" min="0" max="35" value="3" id="first"></label>
+<label>Last wire <input type="number" min="1" max="36" value="12" id="last"></label>
+<button id="undo">Undo</button> <button id="reset">Clear</button>
+<p>The nut is wire 0. Choose two visible wires far apart. A partial neck is fine.</p>
+<div id="selection" hidden>
+<label>Start tracking at frame <output id="frameNumber">0</output>
+<input type="range" min="0" value="0" id="seek"></label>
+<small>Pick the earliest clear view. Earlier frames stay unknown.</small>
+</div>
+<p id="prompt"></p>
+</div>
+<p id="status" role="status"></p>
+<canvas id="frame" hidden></canvas>
+<video id="player" controls playsinline hidden></video>
+<p hidden id="exports">
+<a id="movie" download>Annotated MP4</a>
+<a id="data" download>Predictions JSONL</a>
+<a id="config" download>Calibration</a>
+</p>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const canvas=el('frame'), ctx=canvas.getContext('2d'), player=el('player')
+const points=[], seek=el('seek')
+let key=null,busy=false,filename='',img=new Image(),frameIndex=0
+const statusText=s=>el('status').textContent=s
+const frets=()=>[el('first').valueAsNumber,el('last').valueAsNumber]
+function refresh(){
+ const [a,b]=frets()
+ const valid=Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&a<b&&b<=36
+ document.querySelectorAll('button,input').forEach(e=>e.disabled=busy)
+ el('run').disabled=busy||!key||!valid||points.length!==4
+ el('undo').disabled=el('reset').disabled=busy||!points.length
+ const steps=[a+' at low E (thick)',b+' at low E (thick)',b+' at high E (thin)',a+' at high E (thin)']
+ el('prompt').textContent=!valid?'Enter two increasing wire numbers from 0 to 36.':!key?'Choose a video first.':points.length===4?'Check the outlined area before analyzing.':(points.length+1)+'/4 · Click the neck edge at wire '+steps[points.length]
+ if(!key)return
+ ctx.drawImage(img,0,0)
+ if(!points.length)return
+ const r=canvas.width/(canvas.clientWidth||700)
+ ctx.beginPath()
+ points.forEach(([x,y])=>ctx.lineTo(x,y))
+ if(points.length===4){ctx.closePath();ctx.fillStyle='#72ffae25';ctx.fill()}
+ ctx.lineJoin='round';ctx.lineCap='round'
+ ctx.strokeStyle='#101414';ctx.lineWidth=6*r;ctx.stroke()
+ ctx.strokeStyle='#84ffbb';ctx.lineWidth=4*r
+ ctx.stroke()
+ points.forEach(([x,y],i)=>{
+  ctx.beginPath();ctx.arc(x,y,9*r,0,2*Math.PI);ctx.fillStyle='#84ffbb';ctx.fill()
+  ctx.fillStyle='#101414';ctx.font='bold '+12*r+'px system-ui';ctx.textAlign='center';ctx.fillText(i+1,x,y+4*r)
+ })
+}
+function edit(){
+ player.pause();player.hidden=true;canvas.hidden=!key
+ if(key)statusText(filename+' · Frame '+frameIndex)
+ refresh()
+}
+async function post(url,body,json=false){
+ const headers={'X-TabThat':'vision'}
+ if(json)headers['Content-Type']='application/json'
+ const response=await fetch(url,{method:'POST',body,headers})
+ if(response.status===413)throw Error('Choose a video smaller than 512 MB.')
+ const result=await response.json()
+ if(!response.ok)throw Error(result.error||'Could not process this video.')
+ return result
+}
+async function upload(file){
+ if(!file||busy)return
+ busy=true;refresh();statusText('Loading first frame…')
+ try{
+  const body=new FormData();body.append('video',file)
+  const result=await post('/upload',body)
+  const preview=new Image()
+  preview.src='/files/'+result.id+'/frame.png';await preview.decode()
+  img=preview
+  frameIndex=0;seek.max=Math.max(0,result.frames-1);seek.value=0
+  el('selection').hidden=result.frames<2;el('frameNumber').value=0
+  key=result.id;filename=file.name;points.length=0
+  canvas.width=img.width;canvas.height=img.height
+  el('exports').hidden=true;edit()
+ }catch(e){statusText(e.message)}
+ finally{busy=false;refresh()}
+}
+seek.oninput=()=>el('frameNumber').value=seek.value
+seek.onchange=async()=>{
+ if(!key||busy)return
+ const index=seek.valueAsNumber
+ busy=true;refresh();statusText('Loading calibration frame…')
+ try{
+  const preview=new Image()
+  preview.src='/frame/'+key+'/'+index;await preview.decode()
+  img=preview;frameIndex=index;points.length=0
+  el('exports').hidden=true;edit()
+ }catch(e){
+  seek.value=frameIndex;el('frameNumber').value=frameIndex
+  statusText('Cannot read that frame. Choose another.')
+ }finally{busy=false;refresh()}
+}
+el('file').onchange=e=>{upload(e.target.files[0])}
+el('stage').ondragover=e=>e.preventDefault()
+el('stage').ondrop=e=>{e.preventDefault();if(!busy&&e.dataTransfer.files.length){el('file').files=e.dataTransfer.files;upload(e.dataTransfer.files[0])}}
+for(const id of ['first','last'])el(id).oninput=edit
+canvas.onclick=e=>{
+ if(busy||!key||points.length>=4)return
+ const rect=canvas.getBoundingClientRect()
+ points.push([(e.clientX-rect.left)*canvas.width/rect.width,(e.clientY-rect.top)*canvas.height/rect.height])
+ refresh()
+}
+el('undo').onclick=()=>{points.pop();edit()}
+el('reset').onclick=()=>{points.length=0;edit()}
+el('run').onclick=async()=>{
+ busy=true;refresh();player.pause();el('exports').hidden=true
+ const start=Date.now()
+ const tick=()=>statusText('Tracking and encoding… '+Math.floor((Date.now()-start)/1000)+' s')
+ tick();const timer=setInterval(tick,1000)
+ try{
+  const body={corners:points,frets:frets(),start_frame:frameIndex}
+  const result=await post('/analyze/'+key,JSON.stringify(body),true)
+  const path='/files/'+result.id+'/'
+  player.src=el('movie').href=path+'annotated.mp4'
+  el('data').href=path+'predictions.jsonl'
+  el('config').href=path+'calibration.json'
+  canvas.hidden=true;player.hidden=false;el('exports').hidden=false
+  statusText('Silent preview · Green fretboard outline, yellow frets, blue strings, red fingertips. ? means unknown. Scores estimate possible contact.')
+ }catch(e){statusText(e.message)}
+ finally{clearInterval(timer);busy=false;refresh()}
+}
+refresh()
+</script>
+</html>

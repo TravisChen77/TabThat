@@ -1,5 +1,6 @@
 import json
-from itertools import groupby
+import base64
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -9,7 +10,8 @@ import wave
 
 from imageio_ffmpeg import get_ffmpeg_exe
 from detect import detect
-from fingering import assign
+from fingering import assign, STRUM_S
+from hints import apply_hints
 
 FORMATS = {'.mp4': 'mov', '.mov': 'mov', '.mp3': 'mp3', '.wav': 'wav'}
 
@@ -38,28 +40,60 @@ def extract(source, wav):
             raise ValueError('Empty audio.')
 
 
-def transcribe(source):
+def file_checksum(source):
+    with source.open('rb') as stream:
+        return hashlib.file_digest(stream, 'md5').hexdigest()
+
+
+def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksum=None):
+    metadata = dict(capo=capo)
     with TemporaryDirectory() as folder:
         wav = Path(folder) / 'mono.wav'
         extract(source, wav)
-        notes, dropped = assign(detect(wav))
-    return render(notes, dropped)
+        with wave.open(str(wav)) as audio:
+            duration = audio.getnframes() / audio.getframerate()
+        metadata['duration_s'] = duration
+        if include_audio:
+            metadata['audio_url'] = 'data:audio/wav;base64,' + base64.b64encode(
+                wav.read_bytes()).decode('ascii')
+        detected = detect(wav)
+    detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
+    for n in detected:
+        n['end'] = min(n['end'], duration)
+    if vision_path and not checksum:
+        checksum = file_checksum(source)
+    usable = [n for n in detected if 'reason' not in n]
+    metadata['vision_summary'] = apply_hints(usable, vision_path, checksum, duration)
+    notes, dropped = assign(usable, capo)
+    dropped.extend(n for n in detected if 'reason' in n)
+    return render(notes, sorted(dropped, key=lambda n: n['start'])) | metadata
 
 
 def render(notes, dropped):
+    # Anchor each strum to its first onset. Never chain adjacent short
+    # intervals together or overwrite a repeated string.
+    columns = []
+    ordered = sorted(notes, key=lambda n: (n['start'], n.get('pitch', 0)))
+    for note in ordered:
+        if (not columns or note['start'] - first > STRUM_S
+                or note['string'] in columns[-1]):
+            first = note['start']
+            columns.append({})
+        note['column'] = len(columns) - 1
+        columns[-1][note['string']] = note
     lines = [name + '|' for name in 'eBGDAE']
     highlights = []
-    for _, group in groupby(notes, key=lambda n: n['start']):
+    for group in columns:
         column = ['---'] * 6
-        for note in group:
+        for note in group.values():
             row = note['string'] - 1
             fret = str(note['fret'])
-            if note['confidence'] < .5:
+            if note.get('confidence') is not None and note['confidence'] < .5:
                 highlights.append([row, len(lines[row]), len(fret)])
             column[row] = fret.ljust(3, '-')
         for i, cell in enumerate(column):
             lines[i] += cell
-    return dict(engine='Basic Pitch', notes=notes, dropped=dropped,
+    return dict(engine='Basic Pitch', notes=ordered, dropped=dropped,
                 tab='\n'.join(line + '|' for line in lines), highlights=highlights)
 
 

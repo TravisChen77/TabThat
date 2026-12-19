@@ -1,0 +1,101 @@
+"""Run with .venv-vision/bin/python -m unittest vision_tests."""
+import hashlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import cv2 as cv
+import numpy as np
+
+import vision
+import vision_web
+
+
+class GeometryTests(unittest.TestCase):
+    def test_small_neck_crop_includes_palm_and_respects_edge(self):
+        corners = np.float32([[0, 175], [650, 175], [650, 275], [0, 275]])
+        x, y, end_x, end_y = vision.neck_crop(corners, 700, 500)
+        self.assertEqual((x, end_x), (0, 700))
+        self.assertLess(y, 75)
+        self.assertGreater(end_y, 375)
+
+    def test_finger_edge_and_crop_boundary_are_not_wires(self):
+        gray = np.full((120, 900), 80, np.uint8)
+        gray[:, 480:520] = 220
+        hand = np.float32([[480, 0], [520, 0], [520, 120], [480, 120]])
+        _, peaks = vision.geometry(gray, vision.RECT, 6)
+        self.assertGreater(len(peaks), 0)
+        _, peaks = vision.geometry(gray, vision.RECT, 6, [hand])
+        self.assertEqual(len(peaks), 0)
+        _, peaks = vision.geometry(gray[:, :400], vision.RECT, 6)
+        self.assertEqual(len(peaks), 0)
+
+    def estimate(self, matches, x=260, y=50, tip_x=None):
+        tracker = vision.Fingers()
+        rows = np.array([10, 30, 50, 70, 90, 110])
+        board = np.eye(3), vision.grid(6), matches, rows, [True]*6
+        points = np.tile(np.float32([x, y+20]), (21, 1))
+        points[8] = [x if tip_x is None else tip_x, y]
+        for t in [0, .033]:
+            _, fingers, region = tracker.update([points], board, 3, 6, t, (1000, 500))
+        return fingers['index'], region
+
+    def test_unknown_with_no_anchors_or_distant_hand(self):
+        for matches, y in [([False]*7, 50), ([True]*7, 390)]:
+            finger, region = self.estimate(matches, y=y)
+            self.assertIsNone(finger['fret'])
+            self.assertIsNone(region)
+
+    def test_covered_wire_suppresses_contact_but_keeps_broad_range(self):
+        finger, _ = self.estimate([True]*7)
+        self.assertEqual(finger['fret'], 5)
+        finger, region = self.estimate([True, False, False, True, True, True, False])
+        self.assertIsNone(finger['fret'])
+        self.assertLessEqual(region['low'], 5)
+        self.assertGreaterEqual(region['high'], 5)
+
+    def test_outside_image_rejected_and_missing_hand_not_carried(self):
+        finger, _ = self.estimate([True]*7, tip_x=-2)
+        self.assertFalse(finger['visible'])
+        self.assertIsNone(finger['xy'])
+        tracker = vision.Fingers()
+        tracker.update([np.ones((21, 2), np.float32)], None, 3, 6, 0, (100, 100))
+        points, fingers, region = tracker.update([], None, 3, 6, .03, (100, 100))
+        self.assertIsNone(points)
+        self.assertIsNone(region)
+        self.assertFalse(fingers['index']['visible'])
+
+
+class VisionWebTests(unittest.TestCase):
+    def test_late_calibration_keeps_unknown_intro_and_video_identity(self):
+        # Real detector, decoder, export and transcode. Requires a macOS desktop GL context.
+        client = vision_web.app.test_client()
+        headers = {'X-TabThat': 'vision'}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'intro.mp4'
+            out = cv.VideoWriter(str(path), cv.VideoWriter_fourcc(*'mp4v'), 30, (320, 180))
+            for intensity in [40, 120, 180]:
+                out.write(np.full((180, 320, 3), intensity, np.uint8))
+            out.release()
+            clip = path.read_bytes()
+        response = client.post('/upload', headers=headers, data={
+            'video': (io.BytesIO(clip), 'intro.mp4')})
+        key = response.json['id']
+        image = client.get(f'/frame/{key}/1')
+        frame = cv.imdecode(np.frombuffer(image.data, np.uint8), cv.IMREAD_GRAYSCALE)
+        self.assertAlmostEqual(float(frame.mean()), 120, delta=10)
+        self.assertEqual(client.get(f'/frame/{key}/3').status_code, 404)
+        data = {'corners': [[10, 60], [300, 60], [300, 110], [10, 110]],
+                'frets': [2, 7], 'start_frame': 1}
+        response = client.post(f'/analyze/{key}', json=data, headers=headers)
+        self.assertEqual(response.status_code, 200, response.data)
+        result = response.json['id']
+        with client.get(f'/files/{result}/predictions.jsonl') as download:
+            rows = [json.loads(line) for line in download.data.splitlines()]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]['source_checksum'], hashlib.md5(clip).hexdigest())
+        self.assertEqual(rows[0]['mode'], 'unknown')
+        self.assertEqual(rows[1]['mode'], 'manual')
+        self.assertTrue(all(r['hand_fret_range'] is None for r in rows))
