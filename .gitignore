@@ -1,0 +1,12 @@
+.venv-vision/
+__pycache__/
+/out/
+
+# Local test videos and prediction exports
+*.[mM][pP]4
+*.[mM][oO][vV]
+*.[mM][kK][vV]
+*.[aA][vV][iI]
+*.[mM]4[vV]
+*.[wW][eE][bB][mM]
+*.jsonl
