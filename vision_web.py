@@ -44,6 +44,7 @@ def upload():
     request.files["video"].save(source)
     cap = cv2.VideoCapture(str(source))
     try:
+        # Keep the calibration image in the decoded video's original pixels.
         ok, frame = cap.read()
         if not ok or not cv2.imwrite(str(folder / "frame.png"), frame):
             return {"error": "Cannot decode the first frame. Try an H.264 MP4."}, 400
@@ -111,6 +112,7 @@ def analyze(key):
     folder = root / str(rid)
     folder.mkdir()
     calibration = folder / "calibration.json"
+    # Pass the browser clicks through unchanged. vision.run scales its own copy.
     calibration.write_text(
         json.dumps(dict(frets=frets, corners=corners, first_string=6))
     )
@@ -119,7 +121,11 @@ def analyze(key):
         with worker:
             vision.run(
                 SimpleNamespace(
-                    video=source, out=prefix, calibration=calibration, pick=None
+                    video=source,
+                    out=prefix,
+                    calibration=calibration,
+                    pick=None,
+                    max_side=vision.DEFAULT_MAX_SIDE,
                 )
             )
             movie = prefix.with_suffix(".mp4")

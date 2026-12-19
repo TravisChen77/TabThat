@@ -51,8 +51,11 @@ is wire 0. Neither end of the neck needs to be in view. In the browser or with
 In the command-line picker, press U to undo, Enter to save and process, or
 Escape to cancel. A crossed quadrilateral resets the clicks. This example
 covers frets 4 through 12.
-Reuse the saved calibration only for the same starting geometry and resolution.
-For headless use supply JSON in original pixel coordinates, for example
+The browser serves the full-resolution first frame for calibration. The
+browser and CLI both save calibration corners in original video pixels.
+Reuse a calibration with the same source geometry and resolution, including
+when you change the processing size. For headless use supply JSON in
+original pixel coordinates, for example
 
 ```json
 {"corners":[[100,120],[800,90],[810,220],[105,230]],"frets":[3,12],"first_string":6}
@@ -63,10 +66,14 @@ to leave string identity unknown. Assumes six strings and equal temperament.
 
 ## Reading exports
 
-- The silent MP4 outlines the tracked fretboard in green. It shows yellow
-  wires, blue strings and gray inferred lines without strong edge evidence.
-  Red rings mark fingertips. F and S indicate fret and string, with ? for
-  unknown. Open the MP4 in a video player.
+- Processing caps the video's long side at 1280 pixels by default. The
+  annotated MP4 and JSONL pixel coordinates use the processing resolution.
+  On the command line, use `--max-side` to set another limit or
+  `--max-side 0` to use the original resolution.
+- The silent MP4 outlines the tracked fretboard in green and lightly shades
+  the estimated fret range. It shows yellow wires, blue strings and gray
+  inferred lines without strong edge evidence. Red rings mark fingertips.
+  F and S indicate fret and string, with ? for unknown.
 - JSONL has one object per decoded frame. frame is zero-based. time_s uses
   video timestamps with a frame-rate fallback. Use JSONL for synchronization,
   since the annotated video uses constant nominal FPS.
@@ -85,6 +92,27 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   from 0 to 1 for the candidate, not a calibrated probability. Unknown
   contacts score zero. A resting or hovering finger can look pressed.
   The tool cannot infer sounding notes, open strings or barre coverage.
+- `hand_fret_range` projects the index finger landmarks and maps them to
+  fractional frets using adjacent wire spacing. It discards landmarks
+  outside the frame plus a 2% margin and points more than two frets from
+  the median. If fewer than two points survive, it tries the middle, ring,
+  then pinky and shifts the inferred range down by one, two, or three frets.
+  With a usable finger, `low` starts half a fret below the lowest point
+  after that adjustment, and `high` starts 3.5 frets above `low`.
+- Two-sided ranges are clipped to frets 0–19 and to within three frets of
+  the calibrated end wires. `center` is the midpoint after clipping.
+  Estimates entirely beyond the extrapolation limits report a one-sided
+  bound at the corresponding limit. The opposite bound and `center` are
+  `null` in those records. The video highlights two-sided ranges.
+- Range confidence starts with the fraction of the four landmarks retained
+  and falls as their spread exceeds 1.5 frets. Each fallback step multiplies
+  confidence by 0.85. Extrapolation confidence decreases linearly to half
+  at three frets beyond a calibrated end wire. When available, index
+  fingertip speed above the contact threshold multiplies confidence by 0.7.
+  `absolute` is true for calibrated numbers and false for offsets from
+  the first wire. The range is independent of contact detection and is
+  `null` when geometry is missing, all fingers have fewer than two usable
+  points, or a two-sided range has no playable overlap.
 
 ## Tracking
 
@@ -95,13 +123,34 @@ change and update the quadrilateral. The tracker rejects invalid shapes and
 area changes over 25% in one frame. It withholds geometry during tracking gaps
 and returns to the original calibration corners after five consecutive failures.
 
+Every tenth frame with a successful optical-flow update, the tracker compares
+predicted wires with nearby peaks in the rectified board. When at least half
+the wires match and their median offset exceeds two pixels, it translates the
+quadrilateral toward the peaks by up to 27 pixels in the rectified strip.
+If offsets vary consistently along the neck, it also adjusts the board length
+along that axis by up to 2% around its center.
+It skips this correction when detected hand landmarks cover more than half
+the board or when the tracker has just returned to the calibration corners.
+The translated board must improve wire support and retain string evidence
+before the tracker keeps the correction. The alignment check counts peaks
+within 16% of local wire spacing against the original formula grid, using
+unsmoothed detections.
+
 MediaPipe runs on the quadrilateral's bounding box expanded by 40% and clipped
 to the frame. Smaller crops are upscaled to 900 pixels on the longer side.
 Landmarks map back to full-frame coordinates before a One Euro filter smooths
 each coordinate. Smoothing retains its history across gaps of up to 150 ms.
-Missing frames have no interpolated landmarks. Wire positions follow the
-exponential spacing model with local edge refinement, and string positions
-use horizontal gradients near six expected rows.
+Missing frames have no interpolated landmarks.
+
+Fret wires, including the two end wires, use detected peaks within 40% of
+the local spacing. The closest matches are assigned first and the positions
+stay in fret order. Missing wires are interpolated between detections or
+extrapolated at the ends using the relative equal-temperament spacing. The
+tracker takes the median of the last five wire estimates with detections.
+It keeps that median through frames with no matching peaks and uses the
+formula grid if it has no detection history. Re-anchoring or accepting a quad
+correction clears the history. String positions use horizontal gradients
+near six expected rows.
 
 ## Development results
 
@@ -118,6 +167,6 @@ individual frame predictions.
 
 - String predictions are less reliable than fret predictions.
 - Occluded fingertips can be rejected even when the hand is detected.
-- Processing a 15-second 4K clip took about two minutes. The pipeline processes
-  every frame. Performance optimization is deferred.
+- Before ingest downscaling, processing a 15-second 4K clip took about two
+  minutes. The pipeline still processes every frame.
 - The vision prototype runs standalone. Fusion with audio onsets is deferred.

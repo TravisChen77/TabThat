@@ -3,12 +3,16 @@
 import argparse
 import json
 import time
+from collections import deque
 from pathlib import Path
 
 import cv2 as cv
 import numpy as np
 
 W, H = 900, 120
+DEFAULT_MAX_SIDE = 1280
+MAX_FRET = 19
+CONTACT_SPEED_LIMIT = 2
 MIN_CUTOFF = 1.0
 BETA = 0.05
 RECT = np.float32([[0, 0], [W, 0], [W, H], [0, H]])
@@ -69,17 +73,48 @@ def motion(prev, gray, quad, hands=()):
     return updated
 
 
+def wire_spacing(expected):
+    gaps = np.diff(expected)
+    return np.minimum(np.r_[gaps[0], gaps], np.r_[gaps, gaps[-1]])
+
+
+def assign_wire_peaks(expected, observed):
+    distances = abs(expected[:, None] - observed[None, :])
+    wire_ids, peak_ids = np.nonzero(distances <= 0.4 * wire_spacing(expected)[:, None])
+    order = np.argsort(distances[wire_ids, peak_ids], kind="stable")
+    assigned = np.full(len(expected), np.nan)
+    used = np.zeros(len(observed), dtype=bool)
+    for candidate in order:
+        wire_id, peak_id = wire_ids[candidate], peak_ids[candidate]
+        if np.isfinite(assigned[wire_id]) or used[peak_id]:
+            continue
+        x = observed[peak_id]
+        if np.any(assigned[:wire_id] >= x) or np.any(assigned[wire_id + 1 :] <= x):
+            continue
+        assigned[wire_id], used[peak_id] = x, True
+    return assigned
+
+
 def geometry(gray, quad, count):
     matrix = cv.getPerspectiveTransform(quad, RECT)
     strip = cv.warpPerspective(gray, matrix, (W, H))
     observed = peaks(strip)
-    xs = grid(count)
-    matched = []
-    for i, x in enumerate(xs):
-        near = observed[abs(observed - x) < 0.16 * np.diff(xs)[min(i, count - 1)]]
-        matched.append(bool(len(near)))
-        if len(near) and 0 < i < count:
-            xs[i] += 0.5 * (near[np.argmin(abs(near - x))] - x)
+    expected = grid(count)
+    assigned = assign_wire_peaks(expected, observed)
+    matched = np.isfinite(assigned)
+    xs = expected.copy()
+    if matched.any():
+        anchors = expected[matched]
+        detected = assigned[matched]
+        xs = np.interp(expected, anchors, detected)
+        left_scale = right_scale = 1.0
+        if len(anchors) > 1:
+            scales = np.diff(detected) / np.diff(anchors)
+            left_scale, right_scale = scales[0], scales[-1]
+        left = expected < anchors[0]
+        right = expected > anchors[-1]
+        xs[left] = detected[0] + (expected[left] - anchors[0]) * left_scale
+        xs[right] = detected[-1] + (expected[right] - anchors[-1]) * right_scale
     strength = (abs(cv.Sobel(strip, cv.CV_32F, 0, 1)) > 45).mean(axis=1)
     rows = np.linspace(9, H - 9, 6)
     found = []
@@ -88,7 +123,110 @@ def geometry(gray, quad, count):
         found.append(bool(strength[k] > 0.27))
         if found[-1]:
             rows[i] = k
-    return matrix, xs, matched, rows, found
+    return (matrix, xs, matched.tolist(), rows, found), observed
+
+
+def align_wires(quad, matrix, xs, observed, hands):
+    detected = assign_wire_peaks(xs, observed)
+    matches = np.isfinite(detected)
+    matched = detected[matches] - xs[matches]
+    if 2 * len(matched) < len(xs):
+        return None
+    offset = float(np.median(matched))
+    if abs(offset) <= 2:
+        offset = 0.0
+    scale = 0.0
+    positions = xs[matches]
+    if len(positions) >= 4 and np.ptp(positions) >= W / 2:
+        centered_x = positions - positions.mean()
+        centered_offsets = matched - matched.mean()
+        x_energy = centered_x @ centered_x
+        offset_energy = centered_offsets @ centered_offsets
+        covariance = centered_x @ centered_offsets
+        # Fit offset against expected wire x so the slope is a fractional
+        # change in spacing. Require |correlation| >= 0.5 and >2px end to end.
+        if offset_energy > 0 and covariance**2 >= 0.25 * x_energy * offset_energy:
+            slope = covariance / x_energy
+            if abs(slope) * W > 2:
+                scale = float(np.clip(slope, -0.02, 0.02))
+    if not offset and not scale:
+        return None
+
+    hand_regions = []
+    area_covered = 0.0
+    for hand in hands:
+        hull = cv.convexHull(hand)
+        if len(hull) >= 3:
+            area, region = cv.intersectConvexConvex(quad, hull)
+            if area > 0 and region is not None:
+                area_covered += area
+                hand_regions.append(region)
+    if len(hand_regions) == 2:
+        overlap, _ = cv.intersectConvexConvex(*hand_regions)
+        area_covered -= max(0.0, overlap)
+    if area_covered > 0.5 * cv.contourArea(quad):
+        return None
+
+    offset = float(np.clip(offset, -0.03 * W, 0.03 * W))
+    anchor, target = project(np.linalg.inv(matrix), [[0, 0], [offset, 0]])
+    # A positive offset moves the quad toward the detected peak in strip +x.
+    aligned = quad + (target - anchor)
+    if scale:
+        axis = (quad[1] - quad[0]) + (quad[2] - quad[3])
+        axis /= np.linalg.norm(axis)
+        along_axis = (quad - quad.mean(axis=0)) @ axis
+        aligned += scale * along_axis[:, None] * axis
+    return aligned
+
+
+def estimate_fret_range(points, in_frame, board, first, index_speed):
+    mat, xs, _, _, _ = board
+    first_wire = 0 if first is None else first
+    last_wire = first_wire + len(xs) - 1
+    lower_limit, upper_limit = first_wire - 3, last_wire + 3
+
+    for fallback, tip in enumerate(TIPS.values()):
+        finger = slice(tip - 3, tip + 1)
+        landmarks = points[finger][in_frame[finger]]
+        if len(landmarks) < 2:
+            continue
+        x = project(mat, landmarks)[:, 0]
+        # Use the nearest interval to extrapolate beyond the end wires.
+        left = np.clip(np.searchsorted(xs, x, side="right") - 1, 0, len(xs) - 2)
+        frets = left + (x - xs[left]) / (xs[left + 1] - xs[left])
+        finite = frets[np.isfinite(frets)]
+        if len(finite) < 2:
+            continue
+        surviving = finite[np.abs(finite - np.median(finite)) <= 2]
+        if len(surviving) < 2:
+            continue
+        low = float(surviving.min() + first_wire - 0.5 - fallback)
+        high = low + 3.5
+        spread = float(np.ptp(surviving))
+        # Scale the retained fraction by cluster width and fallback distance.
+        confidence = (len(surviving) / 4) * 1.5 / max(1.5, spread) * 0.85**fallback
+        extrapolation = max(0.0, first_wire - low, high - last_wire)
+        confidence *= 1.0 - min(extrapolation, 3.0) / 6.0
+        if index_speed is not None and index_speed > CONTACT_SPEED_LIMIT:
+            confidence *= 0.7
+
+        if low > upper_limit:
+            low, high = upper_limit, None
+        elif high < lower_limit:
+            low, high = None, lower_limit
+        else:
+            low = max(low, lower_limit, 0)
+            high = min(high, upper_limit, MAX_FRET)
+            if low > high:
+                return None
+        return dict(
+            low=low,
+            high=high,
+            center=None if low is None or high is None else (low + high) / 2,
+            confidence=confidence,
+            absolute=first is not None,
+        )
+    return None
 
 
 class Fingers:
@@ -98,7 +236,7 @@ class Fingers:
         self.velocity = None
         self.last = -1
 
-    def update(self, hands, board, first, top, t):
+    def update(self, hands, board, first, top, t, frame_size):
         points = None
         if hands:
 
@@ -132,6 +270,7 @@ class Fingers:
             self.previous_raw = raw
             self.previous, self.last = points, t
         output = {}
+        index_speed = None
         for name, tip in TIPS.items():
             pred = output[name] = dict(
                 xy=None,
@@ -156,10 +295,12 @@ class Fingers:
             j = int(abs(rows - y).argmin())
             distance = abs(rows[j] - y)
             speed = np.linalg.norm(project(mat, [old[tip]])[0] - [x, y]) / dt / H
+            if name == "index":
+                index_speed = speed
             orientation = abs(y - joint[1]) / (1 + np.linalg.norm(joint - [x, y]))
             if (
                 not 0.1 < phase < 0.93
-                or speed > 2
+                or speed > CONTACT_SPEED_LIMIT
                 or distance > 9
                 or orientation < 0.18
             ):
@@ -174,7 +315,19 @@ class Fingers:
                 0.45 + 0.2 * orientation + 0.15 * matched[i] + 0.1 * found[j]
             ) / (1 + 0.4 * speed)
             pred["confidence"] = round(float(reliability * (1 - distance / 24)), 3)
-        return points, output
+        hand_fret_range = None
+        if board is not None and points is not None:
+            extent = np.asarray(frame_size, dtype=np.float32)
+            margin = 0.02 * extent
+            # Reject landmarks outside the padded frame before or after smoothing.
+            in_frame = (
+                (np.minimum(raw, points) >= -margin)
+                & (np.maximum(raw, points) <= extent + margin)
+            ).all(axis=1)
+            hand_fret_range = estimate_fret_range(
+                points, in_frame, board, first, index_speed
+            )
+        return points, output, hand_fret_range
 
 
 def label(frame, p, message):
@@ -191,9 +344,36 @@ def label(frame, p, message):
         )
 
 
+def highlight_fret_range(frame, wires, fret_range):
+    if fret_range is None or not wires:
+        return
+    if fret_range["low"] is None or fret_range["high"] is None:
+        return
+    first = wires[0]["number"] if fret_range["absolute"] else 0
+    if first is None:
+        return
+    # Fret n occupies the space between wires n - 1 and n.
+    start = max(0, int(np.ceil(fret_range["low"])) - first - 1)
+    end = min(len(wires) - 1, int(np.floor(fret_range["high"])) - first)
+    if start >= end:
+        return
+    a, b = wires[start]["line"], wires[end]["line"]
+    band = np.rint([a[0], b[0], b[1], a[1]]).astype(np.int32)
+    x, y, width, height = cv.boundingRect(band)
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(frame.shape[1], x + width), min(frame.shape[0], y + height)
+    if x0 >= x1 or y0 >= y1:
+        return
+    region = frame[y0:y1, x0:x1]
+    tint = region.copy()
+    cv.fillConvexPoly(tint, band - np.int32([x0, y0]), (187, 255, 132), cv.LINE_AA)
+    cv.addWeighted(tint, 0.34, region, 0.66, 0, dst=region)
+
+
 def overlay(frame, record, connections):
-    width = max(3, round(frame.shape[1] / 300))
-    border_width = width + max(4, width // 2)
+    highlight_fret_range(frame, record["wires"], record.get("hand_fret_range"))
+    width = max(1, round(frame.shape[1] / 540))
+    border_width = width + max(1, width // 2)
     board_lines = []
     board_labels = []
     for group, color in (("wires", (0, 230, 255)), ("strings", (255, 190, 50))):
@@ -233,10 +413,7 @@ def overlay(frame, record, connections):
         )
 
 
-def calibrate(cap, args):
-    ok, frame = cap.read()
-    if not ok:
-        raise ValueError("Cannot read calibration frame")
+def calibrate(frame, args):
     scale = min(1.0, 1250 / frame.shape[1], 730 / frame.shape[0])
     preview = cv.resize(frame, None, fx=scale, fy=scale)
     first, last = args.pick
@@ -286,6 +463,9 @@ def calibrate(cap, args):
 def run(args):
     if args.calibration is None and args.pick is None:
         raise ValueError("Calibration is required. Use --calibration or --pick.")
+    max_side = getattr(args, "max_side", DEFAULT_MAX_SIDE)
+    if max_side < 0:
+        raise ValueError("--max-side must be 0 or a positive integer.")
 
     import mediapipe as mp
 
@@ -304,14 +484,22 @@ def run(args):
         for path in outputs
     ):
         raise ValueError("Output conflicts with input")
+    ok, frame = cap.read()
+    if not ok:
+        cap.release()
+        raise ValueError("No decoded frames")
+    frame_h, frame_w = frame.shape[:2]
+    frame_scale = min(1.0, max_side / max(frame_w, frame_h)) if max_side else 1.0
+    resized_size = (
+        max(1, round(frame_w * frame_scale)),
+        max(1, round(frame_h * frame_scale)),
+    )
     prev = writer = None
     prev_hands = ()
     if args.pick:
         if not 0 <= args.pick[0] < args.pick[1] <= 36:
             raise ValueError("Pick two increasing wire numbers from 0 to 36")
-        data = calibrate(cap, args)
-        cap.release()
-        cap = cv.VideoCapture(str(args.video))
+        data = calibrate(frame, args)
         saved.write_text(json.dumps(data, indent=2))
     else:
         data = json.loads(args.calibration.read_text())
@@ -326,7 +514,12 @@ def run(args):
         or top not in (None, 1, 6)
     ):
         raise ValueError("Invalid calibration")
+    # Calibration files use input pixels. Tracking uses the resized frame.
+    calibration_quad *= frame_scale
     quad = calibration_quad
+    expected_wires = grid(count)
+    alignment_tolerance = 0.16 * wire_spacing(expected_wires)
+    wire_history = deque(maxlen=5)
     tracker = Fingers()
     frames = boards = visible = candidates = strings = lost = 0
     last_time = -1
@@ -336,10 +529,9 @@ def run(args):
     ) as detector, open(prefix + ".jsonl", "w") as out:
         start = time.perf_counter()
         try:
-            while True:
-                ok, frame = cap.read()
-                if not ok:
-                    break
+            while ok:
+                if frame_scale < 1.0:
+                    frame = cv.resize(frame, resized_size, interpolation=cv.INTER_AREA)
                 t = cap.get(cv.CAP_PROP_POS_MSEC) / 1000
                 if not np.isfinite(t) or t <= last_time:
                     t = max(frames / fps, last_time + 1 / fps)
@@ -352,45 +544,18 @@ def run(args):
                     if not writer.isOpened():
                         raise RuntimeError("Cannot create MP4")
                 gray = cv.cvtColor(frame, cv.COLOR_BGR2GRAY)
+                tracked = False
                 if prev is not None:
                     updated = motion(prev, gray, quad, prev_hands)
                     if updated is None:
                         lost += 1
                         if lost > 4:
                             quad, lost = calibration_quad, 0
+                            wire_history.clear()
                     else:
                         quad, lost = updated, 0
+                        tracked = True
                 prev = gray
-                board = None
-                record = dict(
-                    frame=frames, time_s=t, mode="unknown", wires=[], strings=[]
-                )
-                if not lost:
-                    board = geometry(gray, quad, count)
-                    mat, xs, matched, rows, found = board
-                    back = np.linalg.inv(mat)
-                    record.update(mode="manual", corners=quad.tolist())
-                    boards += 1
-                    for i, x in enumerate(xs):
-                        line = project(back, [[x, 0], [x, H]])
-                        record["wires"].append(
-                            dict(
-                                line=line.tolist(),
-                                supported=matched[i],
-                                number=first + i,
-                            )
-                        )
-                    for j, y in enumerate(rows):
-                        line = project(back, [[0, y], [W, y]])
-                        record["strings"].append(
-                            dict(
-                                line=line.tolist(),
-                                supported=found[j],
-                                number=(
-                                    None if not top else (j + 1 if top == 1 else 6 - j)
-                                ),
-                            )
-                        )
                 hand_frame = frame
                 offset_x = offset_y = 0
                 crop_w, crop_h = w, h
@@ -421,10 +586,71 @@ def run(args):
                     for hand in result.multi_hand_landmarks or []
                 ]
                 prev_hands = hands
-                points, predictions = tracker.update(hands, board, first, top, t)
+                board = None
+                record = dict(
+                    frame=frames, time_s=t, mode="unknown", wires=[], strings=[]
+                )
+                if not lost:
+                    board, observed = geometry(gray, quad, count)
+                    if tracked and frames % 10 == 0:
+                        # Use raw peaks and the formula grid for quad feedback.
+                        aligned = align_wires(
+                            quad, board[0], expected_wires, observed, hands
+                        )
+                        if aligned is not None:
+                            candidate, _ = geometry(gray, aligned, count)
+                            # The wider assignment window is for detection.
+                            # Judge quad alignment by close matches to the grid.
+                            close_before = np.asarray(board[2]) & (
+                                abs(board[1] - expected_wires) < alignment_tolerance
+                            )
+                            close_after = np.asarray(candidate[2]) & (
+                                abs(candidate[1] - expected_wires) < alignment_tolerance
+                            )
+                            wire_gain = close_after.sum() > close_before.sum()
+                            string_support = sum(candidate[4])
+                            if wire_gain and string_support >= max(
+                                3, sum(board[4]) - 1
+                            ):
+                                quad, board = aligned, candidate
+                                # History uses the previous rectified coordinate system.
+                                wire_history.clear()
+                    mat, xs, matched, rows, found = board
+                    if any(matched):
+                        wire_history.append(xs)
+                    if wire_history:
+                        xs = np.median(np.stack(wire_history), axis=0)
+                        board = mat, xs, matched, rows, found
+                    back = np.linalg.inv(mat)
+                    record.update(mode="manual", corners=quad.tolist())
+                    boards += 1
+                    for i, x in enumerate(xs):
+                        line = project(back, [[x, 0], [x, H]])
+                        record["wires"].append(
+                            dict(
+                                line=line.tolist(),
+                                supported=matched[i],
+                                number=first + i,
+                            )
+                        )
+                    for j, y in enumerate(rows):
+                        line = project(back, [[0, y], [W, y]])
+                        record["strings"].append(
+                            dict(
+                                line=line.tolist(),
+                                supported=found[j],
+                                number=(
+                                    None if not top else (j + 1 if top == 1 else 6 - j)
+                                ),
+                            )
+                        )
+                points, predictions, hand_fret_range = tracker.update(
+                    hands, board, first, top, t, (w, h)
+                )
                 record.update(
                     landmarks=None if points is None else points.tolist(),
                     fingers=predictions,
+                    hand_fret_range=hand_fret_range,
                 )
                 visible += points is not None
                 candidates += sum("relative_fret" in p for p in predictions.values())
@@ -433,12 +659,11 @@ def run(args):
                 overlay(frame, record, model.HAND_CONNECTIONS)
                 writer.write(frame)
                 frames += 1
+                ok, frame = cap.read()
         finally:
             cap.release()
             if writer is not None:
                 writer.release()
-        if not frames:
-            raise ValueError("No decoded frames")
         print(
             dict(
                 frames=frames,
@@ -464,4 +689,10 @@ if __name__ == "__main__":
         help="Click endpoints of two known wires on frame zero",
     )
     parser.add_argument("--out", type=Path, default=Path("out/vision"))
+    parser.add_argument(
+        "--max-side",
+        type=int,
+        default=DEFAULT_MAX_SIDE,
+        help=f"Maximum processing dimension in pixels (default: {DEFAULT_MAX_SIDE}, 0 disables resizing)",
+    )
     run(parser.parse_args())
