@@ -43,11 +43,14 @@ Start the [local review set](README.md#optional-local-review-set). The five choi
 
 References must carry `verified: true`, schema version `1.0` and the matching sample ID, filename, checksum, tuning and capo. String 1 is high E. Fret 0 is open relative to the capo. The scorer rejects impossible fret numbers, invalid timings and overlapping notes on the same string.
 
+If scoring articulations, check all techniques across the entire clip. The optional `technique` field accepts `hammer_on`, `pull_off`, `bend` or `harmonic`. Mark the landing note for legato and include `bend_semitones` only for bends. The reference fret is the initial fret for bends and the touch point for natural harmonics. The scorer uses the sounding pitch of harmonics.
+
 ## How to read the scores
 
 - Pitch shows the percentage of verified notes recovered at the correct sounding pitch within 50 ms of the annotated onset. Each note can match once. The scorer maximizes the number of matches per pitch, then minimizes total onset error. Equal-time unisons favor exact placement.
 - Chord pitch measures the same recovery rate over individual notes in annotated chords only. A group starts at the first onset and admits distinct strings within 55 ms. A repeated string or a later onset starts a new group. Groups with fewer than two notes are excluded. This cannot distinguish every fast arpeggio from a strum.
 - String/fret shows the percentage of **all** verified notes that also matched the exact string and capo-relative fret.
+- Technique recall and precision count matching pitch, onset and technique, with up to 0.25 semitone error in bend size. Recall divides by the number of labels and precision by the number of suggestions. Clips without technique labels are excluded from these metrics, so unlabelled older references cannot measure false technique suggestions.
 - Spurious/min counts unmatched played predictions per minute of decoded audio. Missed counts unmatched verified notes. A wrong pitch can contribute both.
 - Scores ignore note release timing. Empty verified clips have undefined percentages and can still expose extra notes.
 

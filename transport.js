@@ -55,21 +55,36 @@ async function playSynth(events, wholeTab = false) {
 
     const lengths = new Map()
     for (const {note, duration} of events) {
-      lengths.set(note.pitch, Math.max(lengths.get(note.pitch) ?? previewDuration, duration))
+      if (note.technique === 'harmonic') continue
+      // A raised pitch consumes the buffer faster. Legato skips the noisy pick.
+      const needed = duration * 2 ** ((note.bend_semitones || 0) / 12) + (legato(note) ? .012 : 0)
+      lengths.set(note.pitch, Math.max(lengths.get(note.pitch) ?? previewDuration, needed))
     }
     const buffers = new Map()
     for (const [midi, duration] of lengths) buffers.set(midi, pluckBuffer(midi, duration))
 
     const start = synthContext.currentTime + .02
-    for (const {note, offset, duration} of events) {
-      const source = synthContext.createBufferSource()
-      source.buffer = buffers.get(note.pitch)
-      const gain = synthContext.createGain()
-      const level = Math.max(0, Math.min(1, note.confidence ?? .8))
+    for (const {note, offset, duration, elapsed=0} of events) {
       const onset = start + offset
       const end = onset + duration
-      gain.gain.value = level
-      gain.gain.setValueAtTime(level, end - Math.min(.03, duration / 2))
+      const harmonic = note.technique === 'harmonic'
+      const source = harmonic ? synthContext.createOscillator() : synthContext.createBufferSource()
+      if (harmonic) source.frequency.value = 440 * 2 ** ((note.pitch - 69) / 12)
+      else source.buffer = buffers.get(note.pitch)
+      if (note.technique === 'bend') {
+        // Match the MIDI ramp and resume partway through it after a seek.
+        const ramp = .6 * (elapsed + duration)
+        const cents = 100 * note.bend_semitones
+        source.detune.setValueAtTime(cents * Math.min(1, elapsed/ramp), onset)
+        if (elapsed < ramp) source.detune.linearRampToValueAtTime(cents, onset + ramp - elapsed)
+      }
+      const gain = synthContext.createGain()
+      const level = Math.max(0, Math.min(1, note.confidence ?? .8)) *
+        (harmonic ? .45 : legato(note) ? .7 : 1)
+      const attack = harmonic || legato(note) ? .01 : .001
+      gain.gain.setValueAtTime(0, onset)
+      gain.gain.linearRampToValueAtTime(level, onset + Math.min(attack, duration / 4))
+      gain.gain.linearRampToValueAtTime(harmonic ? level * .15 : level, end - Math.min(.03, duration / 2))
       gain.gain.linearRampToValueAtTime(0, end)
       source.connect(gain).connect(synthMaster)
       source.onended = () => {
@@ -78,7 +93,9 @@ async function playSynth(events, wholeTab = false) {
         gain.disconnect()
         if (!sources.size) finishSynth(playback)
       }
-      source.start(onset, 0, duration)
+      if (harmonic) source.start(onset)
+      else source.start(onset, legato(note) ? .012 : 0)
+      source.stop(end)
       sources.add(source)
     }
   } catch (error) {
@@ -149,6 +166,7 @@ function scheduleVoices() {
   const events = notes.filter(n => n.end > t).map(note => ({
     note, offset: Math.max(0,note.start-t)/audio.playbackRate,
     duration: (note.end-Math.max(note.start,t))/audio.playbackRate,
+    elapsed: Math.max(0,t-note.start)/audio.playbackRate,
   }))
   if (events.length) playSynth(events, true)
 }
@@ -219,6 +237,11 @@ function listenTo(note) {
   if (!$('synth').checked) return previewAt(note.start)
   pauseTransport()
   seekTo(note.start)
+  if (legato(note)) {
+    const previous = predecessor(note)
+    if (previous) return playSynth([{note:previous, offset:0, duration:.3},
+      {note, offset:.3, duration:previewDuration-.3}])
+  }
   playSynth([{note,offset:0,duration:previewDuration}])
 }
 

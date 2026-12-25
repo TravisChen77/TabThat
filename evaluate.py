@@ -10,7 +10,8 @@ from time import perf_counter
 
 from scipy.optimize import linear_sum_assignment
 
-from fingering import MAX_FRET, STRUM_S, TUNING
+from exports import Position
+from fingering import MAX_FRET, STRUM_S
 from pipeline import transcribe
 
 ONSET_S = .050
@@ -30,18 +31,28 @@ def chord_indices(reference):
     return voices
 
 
+def technique_matches(guess, label):
+    technique = label.get('technique')
+    if not technique or guess.get('technique') != technique:
+        return False
+    if technique != 'bend':
+        return True
+    amount = guess.get('bend_semitones')
+    return amount is not None and abs(label['bend_semitones'] - amount) <= .25
+
+
 def score(predicted, reference, duration_s, capo=0):
     """One-to-one pitch and onset matches, including repeated notes and unisons."""
     refs = defaultdict(list)
     preds = defaultdict(list)
     for i, n in enumerate(reference):
-        pitch = TUNING[n['string']-1] + capo + n['fret']
+        pitch = Position.model_validate(n).sounding_pitch(capo)
         refs[pitch].append(i)
     for n in predicted:
         preds[n['pitch']].append(n)
 
     hits = set()
-    placed = 0
+    placed = technique_hits = 0
     for pitch, actual in refs.items():
         if pitch not in preds:
             continue
@@ -64,13 +75,20 @@ def score(predicted, reference, duration_s, capo=0):
             if costs[i][j] < invalid:
                 hits.add(actual[i])
                 placed += int(costs[i][j] % scale == 0)
+                technique_hits += technique_matches(guesses[j], reference[actual[i]])
 
     matched = len(hits)
     chord = chord_indices(reference)
     total = len(reference)
+    # Legacy references have no technique labels. Their absence cannot
+    # establish whether a predicted articulation was incorrect.
+    labeled = sum(bool(n.get('technique')) for n in reference)
+    suggested = sum(bool(n.get('technique')) for n in predicted)
     return dict(pitch_pct=100 * matched / total if total else None,
                 chord_pitch_pct=100 * len(hits & chord) / len(chord) if chord else None,
                 placement_pct=100 * placed / total if total else None,
+                technique_recall_pct=100 * technique_hits / labeled if labeled else None,
+                technique_precision_pct=100 * technique_hits / suggested if suggested and labeled else None,
                 spurious_per_min=(len(predicted) - matched) * 60 / duration_s,
                 missed=total - matched)
 
@@ -87,15 +105,17 @@ def load_reference(path, metadata, duration):
         notes = data['notes']
         if not isinstance(notes, list) or type(data['capo']) is not int:
             return None, 'invalid'
-        released = [0.] * 6
+        previous = {}
         for n in sorted(notes, key=lambda n: n['start_s']):
-            start, end, s, f = n['start_s'], n['end_s'], n['string'], n['fret']
+            start, end = n['start_s'], n['end_s']
+            position = Position.model_validate(n)
+            last, released = previous.get(position.string, (None, 0.))
             if not (type(start) in (float, int) and type(end) in (float, int)
-                    and type(s) is int and 1 <= s <= 6
-                    and type(f) is int and 0 <= f <= MAX_FRET - metadata['capo']
-                    and released[s-1] <= start < end <= duration + .001):
+                    and position.fret <= MAX_FRET - metadata['capo']
+                    and released <= start < end <= duration + .001):
                 return None, 'invalid notes'
-            released[s-1] = end
+            position.check_transition(last)
+            previous[position.string] = position, end
         return notes, 'verified'
     except (ValueError, KeyError, AttributeError, TypeError):
         return None, 'invalid'
@@ -176,6 +196,21 @@ def report(rows):
             values = ' | '.join(f'{v:.1f}%' if v is not None else '—' for v in pct)
             lines.append(f"| {row['sample']} | {values} | "
                          f"{m['spurious_per_min']:.2f} | {m['missed']} |")
+        labeled = [r for r in verified if r['metrics'].get('technique_recall_pct') is not None]
+        if labeled:
+            lines.extend([
+                '', '## Technique labels', '',
+                'Only clips with verified technique labels are included. A pitch/onset match '
+                'must also have the same technique and, for a bend, an amount within 0.25 '
+                'semitone. Recall uses labeled techniques, precision uses all suggestions. '
+                'Placement is scored separately. A dash means there were no suggestions.', '',
+                '| Sample | Recall | Precision |', '|---|---:|---:|',
+            ])
+            for row in labeled:
+                recall = row['metrics']['technique_recall_pct']
+                precision = row['metrics']['technique_precision_pct']
+                value = '—' if precision is None else f'{precision:.1f}%'
+                lines.append(f"| {row['sample']} | {recall:.1f}% | {value} |")
     return '\n'.join(lines) + '\n'
 
 

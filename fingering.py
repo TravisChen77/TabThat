@@ -5,6 +5,8 @@ STRUM_S = .055
 # chord strums and lets later attacks replace ring-out.
 OCCUPANCY_S = 0.25
 MAX_FRET = 19
+# Natural harmonic touch fret -> sounding semitones above the capoed open string.
+HARMONIC_INTERVALS = {5: 24, 7: 19, 12: 12}
 
 
 def choices(pitch, capo):
@@ -35,7 +37,14 @@ def movement(string, fret, previous, active, hint, capo):
         # Strong, continuous evidence can outweigh a large hand shift.
         # Marginal observations retain the gentler Day 2 penalty.
         limit = 4 + 8 * max(0, (weight - .7) / .3)
-        cost += weight * (1.5 if not fret else min(limit, 1.5 * distance**2))
+        if not fret:
+            # An open pitch may also be fretted under the visible hand.
+            # Retain the open candidate for bass drones and occupied strings.
+            nearby = any(low-.5 <= capo+TUNING[string-1]-base <= high+.5
+                         for base in TUNING[string:])
+            cost += weight * (5 if nearby and low >= capo+2.5 else 1.5)
+        else:
+            cost += weight * min(limit, 1.5 * distance**2)
     return cost
 
 

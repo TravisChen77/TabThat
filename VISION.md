@@ -16,7 +16,7 @@ deactivate
 
 Keep the environment at `.venv-vision/` beside `vision.py`. Start the
 [main editor](README.md) from the audio environment. Choose a video,
-set **Fingering guidance** to **Calibrate video** and seek to an early,
+set **Fingering & technique guidance** to **Calibrate video** and seek to an early,
 clear view of the fretboard. Enter two wire numbers and mark the four
 corners in the order below. Count physical frets from the nut even with
 a capo. Select **Transcribe**. The browser sends the original recording
@@ -27,7 +27,10 @@ matches the selected time against video presentation timestamps and
 rescales the oriented video coordinates. Frames before calibration have
 no direct hint. The worker skips the annotated MP4 and passes temporary
 JSONL to the audio pipeline. Exiting the request removes these files.
-The editor's **Auto** mode can reuse saved hints for a manifest match.
+The editor's **Auto** mode can reuse saved hints for a manifest match or
+use the embedded video checksum when there is no configured manifest.
+Only checksum-matched tracking can confirm a [technique](TECHNIQUES.md).
+Legacy files without a checksum can still guide hand position.
 To retain a visual overlay or hints for later use, use the standalone
 tool below.
 

@@ -12,6 +12,7 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from detect import detect
 from fingering import assign, STRUM_S
 from hints import apply_hints
+from techniques import analyze
 
 FORMATS = {'.mp4': 'mov', '.mov': 'mov', '.mp3': 'mp3', '.wav': 'wav'}
 
@@ -56,7 +57,8 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
         if include_audio:
             metadata['audio_url'] = 'data:audio/wav;base64,' + base64.b64encode(
                 wav.read_bytes()).decode('ascii')
-        detected = detect(wav)
+        bend_candidates = []
+        detected = detect(wav, capo=capo, bend_candidates=bend_candidates)
         detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
         for n in detected:
             n['end'] = min(n['end'], duration)
@@ -68,15 +70,30 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
             from vision_bridge import analyze_video
             vision_path, warning = analyze_video(source, calibration, workspace=Path(folder))
             checksum = checksum or file_checksum(source)
+        observations = []
         try:
-            metadata['vision_summary'] = warning or apply_hints(usable, vision_path, checksum, duration)
+            metadata['vision_summary'] = warning or apply_hints(
+                usable, vision_path, checksum, duration, observations=observations)
         except ValueError:
             if not calibration:
                 raise
             metadata['vision_summary'] = 'Audio only. Could not align vision with this recording.'
-    notes, dropped = assign(usable, capo)
+        notes, dropped = assign(usable, capo)
+        absorbed = analyze(wav, notes, capo, observations, out_of_range=dropped,
+                           bend_candidates=bend_candidates)
+        dropped.extend(absorbed)
     dropped.extend(n for n in detected if 'reason' in n)
     return render(notes, sorted(dropped, key=lambda n: n['start'])) | metadata
+
+
+def tab_token(note):
+    fret = note['fret']
+    technique = note.get('technique')
+    if technique == 'bend':
+        return f"{fret}b{fret + note['bend_semitones']:g}"
+    if technique == 'harmonic':
+        return f'<{fret}>'
+    return {'hammer_on': 'h', 'pull_off': 'p'}.get(technique, '') + str(fret)
 
 
 def render(notes, dropped):
@@ -94,13 +111,14 @@ def render(notes, dropped):
     lines = [name + '|' for name in 'eBGDAE']
     highlights = []
     for group in columns:
-        column = ['---'] * 6
+        width = max(3, 1 + max(len(tab_token(n)) for n in group.values()))
+        column = ['-'*width] * 6
         for note in group.values():
             row = note['string'] - 1
-            fret = str(note['fret'])
+            fret = tab_token(note)
             if note.get('confidence') is not None and note['confidence'] < .5:
                 highlights.append([row, len(lines[row]), len(fret)])
-            column[row] = fret.ljust(3, '-')
+            column[row] = fret.ljust(width, '-')
         for i, cell in enumerate(column):
             lines[i] += cell
     return dict(engine='Basic Pitch', notes=ordered, dropped=dropped,

@@ -10,7 +10,7 @@ import wave
 
 from detect import detect
 from evaluate import ONSET_S, load_reference
-from fingering import TUNING
+from exports import Position
 from pipeline import extract, file_checksum
 import synth
 
@@ -38,7 +38,7 @@ def cases(folder, args):
     for name, pitches in synth.CASES.items():
         wav = folder / f'{name}.wav'
         synth.generate(wav, pitches)
-        yield name, wav, [(.3 + .5*i, p) for i, p in enumerate(pitches)]
+        yield name, wav, 0, [(.3 + .5*i, p) for i, p in enumerate(pitches)]
     for name, spread, length in [('strum', .006, .52), ('block', 0, .50),
                                   ('short', .003, .19), ('bright', .008, .40)]:
         wav = folder / f'{name}.wav'
@@ -48,12 +48,12 @@ def cases(folder, args):
             chords = synth.BRIGHT_CHORDS
         else:
             synth.generate_chords(wav, spread, length)
-        yield name, wav, [(.3 + i + spread*j, p) for i, chord in enumerate(chords)
-                          for j, p in enumerate(chord)]
+        yield name, wav, 0, [(.3 + i + spread*j, p) for i, chord in enumerate(chords)
+                             for j, p in enumerate(chord)]
 
     wav = folder / 'texture.wav'
     synth.generate_texture(wav)
-    yield 'texture', wav, synth.TEXTURE
+    yield 'texture', wav, 0, synth.TEXTURE
 
     if args.synthetic_only:
         return
@@ -78,8 +78,8 @@ def cases(folder, args):
         reference, status = load_reference(args.verified / f'{sid}.json', metadata, seconds)
         if status not in ('verified', 'missing'):
             print(sid, 'reference excluded:', status)
-        yield sid, wav, None if reference is None else [
-            (n['start_s'], TUNING[n['string'] - 1] + capo + n['fret']) for n in reference]
+        yield sid, wav, capo, None if reference is None else [
+            (n['start_s'], Position.model_validate(n).sounding_pitch(capo)) for n in reference]
 
 
 def compare(wav, reference, models):
@@ -111,12 +111,14 @@ def main():
     nano = Transcriber(device='cpu')
     models = {
         'basic': lambda wav: [(n['start'], n['pitch']) for n in detect(wav, refine=False)],
-        'tabthat': lambda wav: [(n['start'], n['pitch']) for n in detect(wav) if 'reason' not in n],
         'nano': lambda wav: [(n.start_ms / 1000, n.pitch) for n in nano.transcribe(wav)]
     }
+    results = {}
     with TemporaryDirectory() as tmp:
-        results = {sid: compare(wav, reference, models)
-                   for sid, wav, reference in cases(Path(tmp), args)}
+        for sid, wav, capo, reference in cases(Path(tmp), args):
+            models['tabthat'] = lambda wav, capo=capo: [
+                (n['start'], n['pitch']) for n in detect(wav, capo=capo) if 'reason' not in n]
+            results[sid] = compare(wav, reference, models)
     output = Path('out/benchmark') / ('synthetic.json' if args.synthetic_only else 'comparison.json')
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(results, indent=2) + '\n')

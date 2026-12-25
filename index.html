@@ -9,6 +9,7 @@
   <script src="/editor.js" defer></script>
   <script src="/transport.js" defer></script>
   <script src="/score.js" defer></script>
+  <script src="/sheet.js" defer></script>
   <script src="/intake.js" defer></script>
 </head>
 <body>
@@ -43,13 +44,14 @@
       <div class="row settings">
         <label>Capo<input id="capo" type="number" name="capo" min="0" max="19" placeholder="Auto or 0"></label>
         <label>Sample ID <small>optional</small><input id="sample" name="sample_id" pattern="TT-[0-9]{4}" placeholder="TT-0001"></label>
-        <label>Fingering guidance<select id="guidance">
+        <label>Fingering &amp; technique guidance<select id="guidance">
           <option value="auto">Auto · saved hints if available</option>
           <option value="manual">Calibrate video</option>
           <option value="audio">Audio only</option>
           <option value="attach">Attach vision file</option>
         </select></label>
       </div>
+      <p id="guidance-note" hidden>Choose <strong>Calibrate video</strong> to track the fretting hand on a new clip. Auto uses saved tracking if available and otherwise analyzes audio alone.</p>
       <label id="attach" hidden>Vision JSONL for this recording<input id="vision" type="file" name="vision" accept=".jsonl"></label>
       <section id="calibration" hidden>
         <h3>Mark two visible fret wires</h3>
@@ -95,15 +97,35 @@
     <div id="studio">
       <div class="panel sheet">
         <div class="row between sheet-head">
-          <h2>Guitar tab</h2><div class="row"><button id="uncertain">Next low score</button><button id="follow" aria-pressed="true">Follow</button></div>
+          <div class="row views" role="group" aria-label="Score view">
+            <button id="tab-view" aria-pressed="true">Tab</button>
+            <button id="music-view" aria-pressed="false">Sheet music</button>
+          </div>
+          <div class="row"><button id="uncertain">Next low score</button><button id="follow" aria-pressed="true">Follow</button></div>
+        </div>
+        <div id="rhythm" class="row" hidden>
+          <span title="The beat grid affects sheet music and MusicXML only">Estimated rhythm</span>
+          <label>♩ BPM <input type="number" id="tempo" min="40" max="240" step="1" value="120" required></label>
+          <label>Meter <select id="meter"><option>4/4</option><option>3/4</option><option>2/4</option><option>6/8</option></select></label>
+          <label>First note on beat <select id="first-beat"></select></label>
+          <button id="print-sheet">Print</button>
         </div>
         <div id="tab" aria-label="Editable guitar tab" role="group"></div>
+        <div id="notation" hidden aria-label="Guitar sheet music">
+          <p id="sheet-status" role="status"></p>
+          <div id="paper"></div>
+        </div>
         <div class="row tools">
           <button id="prev" aria-label="Previous note">←</button>
           <button id="replay">Replay note</button>
           <button id="next" aria-label="Next note">→</button>
           <button id="add">+ Chord note</button><button id="insert">+ At playhead</button>
           <button id="undo"><svg><use href="#i-undo"/></svg>Undo</button>
+        </div>
+        <div class="row tools" id="technique-key" hidden>
+          <button id="next-technique">Next technique</button>
+          <span><b>h</b> Hammer-on</span><span><b>p</b> Pull-off</span>
+          <span><b>b</b> Bend</span><span><b>&lt; &gt;</b> Natural harmonic</span>
         </div>
       </div>
       <aside>
@@ -125,6 +147,17 @@
               <label>Start (s)<input required id="start" type="number" min="0" step="any"></label>
               <label>End (s)<input required id="end" type="number" min="0" step="any"></label>
             </div>
+            <div class="row technique-fields">
+              <label>Technique<select id="technique" aria-describedby="technique-info">
+                <option value="">None</option>
+                <option value="hammer_on">Hammer-on</option>
+                <option value="pull_off">Pull-off</option>
+                <option value="bend">Bend</option>
+                <option value="harmonic">Natural harmonic</option>
+              </select></label>
+              <label id="bend-field" hidden>Semitones<input id="bend" type="number" step="any" min=".5" max="4" value="2" required disabled></label>
+            </div>
+            <p id="technique-info" aria-live="polite"></p>
             <div class="row">
               <button type="button" id="cycle">Cycle fingering</button>
               <button type="button" id="delete">Delete</button>
@@ -147,10 +180,10 @@
   </section>
 </main>
 <dialog id="exports">
-  <div class="row between"><h2>Export tab</h2><button data-close aria-label="Close">✕</button></div>
-  <div class="row"><button data-download="txt">Tab (.txt)</button><button data-download="mid">MIDI (.mid)</button></div>
+  <div class="row between"><h2>Export</h2><button data-close aria-label="Close">✕</button></div>
+  <div class="row"><button data-download="txt">Tab (.txt)</button><button data-download="mid">MIDI (.mid)</button><button data-download="musicxml">Sheet music (.musicxml)</button></div>
   <label>Sample ID for annotations<input id="export-id" required pattern="TT-[0-9]{4}" placeholder="TT-0001"></label>
-  <label class="inline"><input type="checkbox" id="verified"> I checked every note, timing and fingering against the recording.</label>
+  <label class="inline"><input type="checkbox" id="verified"> I checked all notes, timing, fingerings and techniques against the recording.</label>
   <button class="primary" data-download="json">Draft JSON</button>
   <p id="export-status" role="status"></p>
 </dialog>
@@ -159,6 +192,8 @@
   <p><kbd>Space</kbd> Play or pause</p><p><kbd>←</kbd> <kbd>→</kbd> Select and preview notes</p>
   <p><kbd>Enter</kbd> Apply changes inside the editor</p>
   <p>Click the staff to seek. Select a fret to hear it. Switch between the original recording and synthesized tab at any time.</p>
+  <p>Sheet music uses an octave-down guitar clef and estimates rhythm. Adjust the tempo, meter and first beat before printing or exporting MusicXML. Timing edits still use the recording's original seconds.</p>
+  <p>Set hammer-ons and pull-offs on the destination note. A bend such as <b>7b9</b> raises fret 7 by two semitones. For a natural harmonic such as <b>&lt;7&gt;</b>, lightly touch the string at the marked fret.</p>
 </dialog>
 </body>
 </html>

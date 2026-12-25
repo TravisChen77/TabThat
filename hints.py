@@ -7,7 +7,7 @@ from statistics import median
 from fingering import STRUM_S
 
 
-def _range(frame):
+def _range(frame, *, allow_marginal=False):
     r = frame.get('hand_fret_range')
     if frame.get('mode') != 'manual' or not r or not r.get('absolute'):
         return None
@@ -15,7 +15,7 @@ def _range(frame):
     if not all(type(v) in (int, float) and isfinite(v) for v in values):
         return None
     low, high, weight = values
-    if not (0 <= low <= high <= 19 and .55 <= weight <= 1):
+    if not (0 <= low <= high <= 19 and .5 <= weight <= 1):
         return None
     # Do not extrapolate a cropped neck from a single wire. A hidden
     # fingertip is OK if the hand range lies between supported wire anchors.
@@ -23,13 +23,15 @@ def _range(frame):
              if w.get('supported') and type(w.get('number')) is int]
     if len(set(wires)) < 2 or not min(wires) <= (low + high)/2 <= max(wires):
         return None
+    if weight < .55 and (not allow_marginal or len(set(wires)) < 4):
+        return None
     return values
 
 
-def apply_hints(notes, path, checksum, duration):
+def apply_hints(notes, path, checksum, duration, *, observations=None):
     if path is None:
         return 'Audio only. No vision file supplied.'
-    times, ranges = [], []
+    times, ranges, frames = [], [], []
     identified = False
     try:
         with path.open(encoding='utf-8') as stream:
@@ -43,10 +45,20 @@ def apply_hints(notes, path, checksum, duration):
                 if not -.05 <= t <= duration + .5 or (times and t <= times[-1]):
                     raise ValueError('Invalid or mismatched vision timestamps.')
                 times.append(t)
-                ranges.append(_range(frame))
+                hand = _range(frame, allow_marginal=True)
+                ranges.append(hand)
+                if observations is not None and hand and hand[2] >= .55:
+                    # The gesture classifier uses rectified fingertip tracks.
+                    # Keep timestamps so that it can reject gaps in tracking.
+                    frames.append({k: frame[k] for k in (
+                        'mode', 'time_s', 'hand_fret_range', 'wires', 'strings', 'fingers'
+                    ) if k in frame})
     except (KeyError, AttributeError, TypeError, json.JSONDecodeError, UnicodeError) as exc:
         raise ValueError('Expected a TabThat Vision JSONL file.') from exc
 
+    # Never pass partial or mismatched files into gesture recognition.
+    if observations is not None and identified:
+        observations.extend(frames)
     count = 0
     for n in notes:
         t = n['start']
@@ -68,7 +80,12 @@ def apply_hints(notes, path, checksum, duration):
         window_size = bisect_left(times, t+.09) - bisect_left(times, t-.075)
         if len(valid) < 2 or 2 * len(valid) < window_size:
             continue
-        if max(r[0] for r in valid) - min(r[0] for r in valid) > 2:
+        spread = max(r[0] for r in valid) - min(r[0] for r in valid)
+        # A partially visible hand can provide a weak position preference
+        # only with several stable, well-anchored frames across the attack.
+        if ranges[nearest][2] < .55 and (len(valid) < 4 or spread > 1 or not left < nearest < right):
+            continue
+        if spread > 2:
             continue
         low, high, weight = map(median, zip(*valid))
         n['hand_range'] = (low, high, weight if len(valid) >= 3 else min(weight, .65))
