@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import re
 from pathlib import Path
@@ -6,12 +7,13 @@ from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from fastapi import FastAPI, Form, Header, HTTPException, UploadFile
+from fastapi import FastAPI, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from exports import Performance
 import vision_bridge
 from pipeline import transcribe, render, file_checksum
+from sheet import engrave, musicxml
 
 app = FastAPI()
 
@@ -77,7 +79,7 @@ def review_file(sample: str, x_tabthat: str = Header('')):
 
 
 @app.get('/{asset}')
-def editor(asset: Literal['editor.css', 'editor.js', 'intake.js', 'score.js', 'transport.js']):
+def editor(asset: Literal['editor.css', 'editor.js', 'drafts.js', 'intake.js', 'score.js', 'transport.js', 'sheet.js']):
     return FileResponse(Path(__file__).with_name(asset))
 
 
@@ -94,6 +96,21 @@ def identify(checksum, filename):
                         raise ValueError('Invalid sample ID in local manifest.')
                     return row['Sample ID'], 0 if capo.lower() == 'none' else int(capo)
     return None, 0
+
+
+def matching_tracking(checksum):
+    """Allow a local Auto upload to reuse a standalone, checksum-tagged analysis."""
+    for path in sorted(Path('out/vision').glob('*.jsonl')):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            with path.open(encoding='utf-8') as stream:
+                first = json.loads(stream.readline(65536))
+        except (OSError, ValueError, RecursionError):
+            continue
+        if isinstance(first, dict) and first.get('source_checksum') == checksum:
+            return path
+    return None
 
 
 @app.post('/transcribe')
@@ -120,8 +137,12 @@ def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
                 raise ValueError('Check the configured TABTHAT_MANIFEST file.') from exc
             if calibration and (hints or saved_hints):
                 raise ValueError('Choose either calibration or a saved vision file.')
-            if auto_hints and known_id and not calibration and not hints:
-                saved_hints = (Path('out/vision') / f'{known_id}.jsonl').is_file()
+            automatic = auto_hints and not (calibration or hints or saved_hints)
+            if automatic:
+                if known_id:
+                    saved_hints = (Path('out/vision') / f'{known_id}.jsonl').is_file()
+                elif not os.getenv('TABTHAT_MANIFEST') and source.suffix.lower() in ('.mp4', '.mov'):
+                    hints = matching_tracking(checksum)
             if saved_hints and hints is None:
                 if not known_id:
                     raise ValueError('Saved vision hints require a match in TABTHAT_MANIFEST.')
@@ -130,7 +151,7 @@ def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
                     raise ValueError('No saved vision for this clip. Uncheck saved hints or attach a JSONL.')
             result = transcribe(source, capo=known_capo if capo is None else capo,
                                 vision_path=hints, include_audio=include_audio,
-                                checksum=checksum, calibration=calibration)
+                                checksum=checksum, calibration=calibration, auto_hints=automatic)
             return dict(result, sample_id=sample_id or known_id, source_filename=filename,
                         source_checksum=checksum, verified=False)
         except ValueError as exc:
@@ -138,7 +159,20 @@ def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
 
 
 @app.post('/export')
-def export(performance: Performance, format: Literal['txt', 'mid', 'json']):
+def export(performance: Performance, format: Literal['txt', 'mid', 'json', 'musicxml', 'sheet'],
+           bpm: int = Query(120, ge=40, le=240),
+           meter: Literal['2/4', '3/4', '4/4', '6/8'] = '4/4',
+           pickup: int = Query(0, ge=0, le=5), width: int = Query(840, ge=240, le=1500)):
+    if format in ('sheet', 'musicxml'):
+        if len(performance.notes) > 4000:
+            raise HTTPException(400, 'Too many notes to engrave at once.')
+        try:
+            xml = musicxml(performance, bpm, meter, pickup)
+            if format == 'sheet':
+                return dict(pages=engrave(xml, width))
+            return Response(xml, media_type='application/vnd.recordare.musicxml+xml')
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
     if format == 'json':
         try:
             return performance.annotation()

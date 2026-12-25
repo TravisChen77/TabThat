@@ -1,4 +1,4 @@
-.venv-vision/
+.venv-vision
 __pycache__/
 /out/
 
@@ -11,7 +11,7 @@ __pycache__/
 *.[wW][eE][bB][mM]
 *.jsonl
 
-.venv/
+.venv
 .DS_Store
 /02-annotations/
 /03-processed/

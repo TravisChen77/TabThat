@@ -1,5 +1,7 @@
 # TabThat results
 
+The [guitar technique and notation report](TECHNIQUES.md) covers the latest 25-clip run, investigation of the high frets and open strings, and sheet music checks.
+
 The [Day 3 report](DAY3.md) covers synchronized video and tab playback, the sustain and visibility fixes, chord tests, detector comparison, runtime and outstanding human review. The remaining sections document the Day 2 baseline.
 
 ## Day 2 results

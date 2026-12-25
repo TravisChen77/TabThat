@@ -106,9 +106,9 @@ def analyze(key):
         not isinstance(frets, list)
         or len(frets) != 2
         or any(type(fret) is not int for fret in frets)
-        or not 0 <= frets[0] < frets[1] <= 36
+        or not 0 <= frets[0] < frets[1] <= vision.MAX_FRET
     ):
-        return {"error": "Use two increasing whole fret numbers from 0 to 36."}, 400
+        return {"error": "Use two increasing whole fret numbers from 0 to 19."}, 400
     corners = body["corners"]
     limit = float(np.finfo(np.float32).max)
     if (

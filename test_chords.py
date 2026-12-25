@@ -3,9 +3,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from detect import possible_harmonic, missing_root
+from benchmark_models import matches
+from detect import possible_harmonic, missing_root, fresh_pluck
+from scipy.io.wavfile import read
 from pipeline import transcribe
-from synth import generate_texture, TEXTURE
+from synth import generate, generate_texture, TEXTURE
 
 
 class ChordTests(unittest.TestCase):
@@ -41,3 +43,27 @@ class ChordTests(unittest.TestCase):
         self.assertTrue(missing_root(bass, group, peak))
         levels[40] = .2
         self.assertFalse(missing_root(bass, group, peak))
+
+
+class ShortNoteTests(unittest.TestCase):
+    def test_fast_plucks_and_repeated_notes(self):
+        with TemporaryDirectory() as tmp:
+            wav = Path(tmp)/'pluck.wav'
+            for spacing in (.075, .100, .150):
+                for pitches in ([64]*12, [60, 62, 64, 65]*3):
+                    with self.subTest(spacing=spacing, repeat=pitches[0] == pitches[1]):
+                        generate(wav, pitches, spacing=spacing, duration=.85*spacing)
+                        reference = [(.3 + i*spacing, pitch) for i, pitch in enumerate(pitches)]
+                        result = transcribe(wav)
+                        pred = [(n['start'], n['pitch']) for n in result['notes']]
+                        self.assertEqual(matches(reference, pred), len(pitches))
+                        self.assertEqual(len(pred), len(pitches))
+
+    def test_sustain_does_not_count_as_a_new_attack(self):
+        with TemporaryDirectory() as tmp:
+            wav = Path(tmp)/'single.wav'
+            generate(wav, [64])
+            rate, samples = read(wav)
+            self.assertTrue(fresh_pluck(samples, rate, .3, 64))
+            self.assertFalse(fresh_pluck(samples, rate, .45, 64))
+            self.assertFalse(fresh_pluck(samples, rate, .3, 76))

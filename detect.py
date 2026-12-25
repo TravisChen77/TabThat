@@ -5,7 +5,8 @@ from pathlib import Path
 import numpy as np
 from scipy.io.wavfile import read
 
-from fingering import STRUM_S
+from timing import STRUM_US, onset_us, same_attack
+from fingering import TUNING
 
 
 @cache
@@ -72,7 +73,171 @@ def missing_root(note, group, peak):
     return peak(pitch, require_peak=False) < .05 * min(peak(pitch+12), peak(pitch+19))
 
 
-def detect(wav, *, refine=True):
+def fresh_pluck(samples, rate, start, pitch):
+    """Require a local energy rise and a dominant fundamental near the onset."""
+    # The model can place the onset a few frames before the waveform rises.
+    # Look for a quiet trough next to the attack, not just a loud sustain.
+    left = max(0, round((start - .025) * rate))
+    block = round(rate * .005)
+    signal = samples[left:left + 16*block].astype(float)
+    if len(signal) < 10*block:
+        return False
+    energy = np.mean(signal[:len(signal)//block*block].reshape(-1, block)**2, axis=1)
+    rise = any(np.mean(energy[i:i+3]) > 5 * max(1, np.mean(energy[i-2:i]))
+               for i in range(2, min(12, len(energy)-2)))
+    if not rise:
+        return False
+    window = samples[round(start*rate):round((start+.060)*rate)]
+    return strengths(window, rate, 0)(pitch, require_peak=False) >= .65
+
+
+def short_attacks(output, samples, rate, notes):
+    """Supplement isolated plucks without treating chord partials as a new strum."""
+    fast = decode(output, length=3)
+    for n in sorted(fast, key=lambda row: -row['confidence']):
+        t, pitch = n['start'], n['pitch']
+        if not (40 <= pitch <= 83 and n['confidence'] >= .35
+                and 0 <= t < n['end'] <= t + .14):
+            continue
+        if any(same_attack(t, old['start']) for old in notes):
+            continue
+        if fresh_pluck(samples, rate, t, pitch):
+            notes.append(dict(n, short_attack=True))
+
+
+def _partials(samples, rate, start):
+    """Comparable peak heights across 120 ms windows, in harmonic order."""
+    pos = max(0, round(rate * start))
+    block = samples[pos:pos+round(rate*.12)]
+    spectrum = abs(np.fft.rfft(block * np.hanning(len(block)), n=16384))
+
+    def measure(pitch):
+        bins = 440 * 2**((pitch-69)/12) * 16384/rate
+        levels = []
+        for i in range(1, 6):
+            center = bins*i
+            radius = max(4, center*.017)
+            band = spectrum[round(center-radius):round(center+radius)+1]
+            levels.append(band.max() if len(band) and 0 < band.argmax() < len(band)-1 else 0.)
+        return levels
+    return measure
+
+
+def flag_resonance(notes, samples, rate):
+    """Identify incidental energy underneath an otherwise single-note phrase.
+
+    A strong second partial can exceed the fundamental. Also, a guitar body or
+    an unmuted string can resonate through unrelated attacks. Require both a
+    local melodic context and spectral evidence before setting anything aside.
+    """
+    groups = []
+    for n in sorted(notes, key=lambda x: x['start']):
+        if 'reason' in n or not 40 <= n['pitch'] <= 83:
+            continue
+        if not groups or n['start'] - groups[-1][0]['start'] > .08:
+            groups.append([])
+        groups[-1].append(n)
+
+    history = []
+    for group in groups:
+        lead = max(group, key=lambda x: x['confidence'])
+        pitch, t = lead['pitch'], lead['start']
+        if history and (t-history[-1]['start'] > .75 or abs(pitch-history[-1]['pitch']) > 5):
+            history.clear()
+        if len(history) >= 3 and len(group) > 1 and lead['confidence'] >= .55:
+            attack = _partials(samples, rate, t)
+            before = _partials(samples, rate, t-.17)
+            after = _partials(samples, rate, t+.13)
+            base, octave, third, _, fifth = attack(pitch)
+            peak = max(base, octave, third)
+            for n in group:
+                p = n['pitch']
+                if not peak or n['confidence'] > min(.53, lead['confidence']-.15):
+                    continue
+                fundamental, second, triple, _, fifth_upper = attack(p)
+                if (p == pitch+12 and abs(n['start']-t) <= .035 and n['confidence'] < .45
+                        and base > .1*peak and third > .45*peak and fifth > .14*peak
+                        and max(triple, fifth_upper) < .14*octave):
+                    # Strong odd partials identify the lower string even when
+                    # its octave dominates. An independent bright octave has
+                    # additional upper partials of its own.
+                    n['reason'] = 'possible octave overtone in melodic run'
+                elif (p <= pitch-12 and n['confidence'] < .46
+                      and max(second, triple) < .11*peak and fundamental < .65*peak
+                      and after(p)[0] < max(.20*peak, .40*fundamental)
+                      and max(after(pitch)[:3]) > .25*peak):
+                    n['reason'] = 'possible short bass resonance'
+                elif (any(x['pitch'] == p and t-x['start'] < 1.25 for x in history[-3:])
+                      and 0 < fundamental < .4*peak and fundamental <= 1.1*before(p)[0]
+                      and max(second, triple) < .1*peak):
+                    n['reason'] = 'possible ringing note without a new attack'
+        # A confident chord or sustained second voice breaks the run.
+        if any(n is not lead and 'reason' not in n for n in group):
+            history.clear()
+        elif lead['confidence'] >= .50:
+            history.append(lead)
+        else:
+            history.clear()
+
+
+def flag_open_resonance(notes, samples, rate, capo=0):
+    """Set aside open-string pitches without evidence of a fresh pluck.
+
+    This runs before fingering. The same mistaken pitch can force a fretted
+    assignment as well as a zero. Leave isolated attacks and strong voices alone.
+    """
+    opened = {pitch+capo for pitch in TUNING}
+    events = sorted((n for n in notes if 'reason' not in n), key=lambda n: n['start'])
+    if len(events) < 2:
+        return
+    last = events[-1]['start']
+    tail = [n for n in events if last-n['start'] <= .2]
+    earlier = events[:-len(tail)]
+    # Some takes finish with a small cluster of strings brushing against
+    # the hand well after the performance. Require a gap and very low level.
+    if (len(tail) >= 2 and earlier and tail[0]['start']-max(n['end'] for n in earlier) > .5
+            and all(n['pitch'] in opened and n['confidence'] < .55
+                    and n['end']-n['start'] < .3 for n in tail)):
+        size = round(rate*.02)
+        blocks = samples[:len(samples)//size*size].reshape(-1, size).astype(float)
+        rms = np.sqrt(np.mean(blocks*blocks, axis=1))
+        level = np.percentile(rms, 90)
+        onset = max(0, int(tail[0]['start']*rate/size)-1)
+        if level and onset < len(rms) and rms[onset:].max() < .08*level:
+            for n in tail:
+                n['reason'] = 'possible quiet string noise after the phrase'
+
+    for n in events:
+        t, p = n['start'], n['pitch']
+        if p not in opened or 'reason' in n or n['confidence'] >= .43 or t < .2:
+            continue
+        voices = [x for x in events if x is not n and 'reason' not in x
+                  and x['start'] <= t+.085 and x['end'] > t+.01]
+        if not voices:
+            continue
+        before = np.maximum(_partials(samples, rate, t-.19)(p), _partials(samples, rate, t-.13)(p))
+        now = np.maximum(_partials(samples, rate, t)(p), _partials(samples, rate, t+.07)(p))
+        if not now.max():
+            continue
+        # Remove spectral bins explained by a simultaneous higher voice.
+        # A strong third partial on the A string can just be a played E4.
+        independent = np.ones(5, dtype=bool)
+        for x in voices:
+            if x['pitch'] <= p or x['confidence'] < n['confidence']+.08:
+                continue
+            ratio = 2**((x['pitch']-p)/12)
+            harmonics = np.arange(1, 6) / ratio
+            independent &= abs(harmonics-np.rint(harmonics)) > .025
+        rise = (now-before)[independent].max(initial=0)
+        if (not independent.all() and now[0] < .18*now.max() and rise < .12*now.max()
+                and now[independent].max(initial=0) < .23*now.max()):
+            n['reason'] = 'possible open-string resonance under a higher voice'
+        elif (rise < .09*now.max() and before.max() >= .85*now.max()
+              and (last-t < .3 or n['end']-t < .26)):
+            n['reason'] = 'possible open string already ringing'
+
+
+def detect(wav, *, refine=True, capo=0, bend_candidates=None):
     from basic_pitch.inference import run_inference
     rate, samples = read(wav)
     if rate != 22050 or samples.ndim != 1:
@@ -81,7 +246,10 @@ def detect(wav, *, refine=True):
         return []
     output = run_inference(str(wav), model())
     notes = decode(output)
-    if not refine or len(notes) < 2:
+    if not refine:
+        return notes
+    short_attacks(output, samples, rate, notes)
+    if not notes:
         return notes
 
     # Retain suspected overtones as reviewable events. The audio app
@@ -90,7 +258,7 @@ def detect(wav, *, refine=True):
         if not 40 <= n['pitch'] <= 83 or n['confidence'] >= .5:
             continue
         group = [x for x in notes if abs(n['pitch'] - x['pitch']) in (12, 19)
-                 and abs(x['start'] - n['start']) <= STRUM_S]
+                 and same_attack(x['start'], n['start'])]
         if not group:
             continue
         peak = strengths(samples, rate, n['start'])
@@ -102,15 +270,20 @@ def detect(wav, *, refine=True):
     # A permissive decode alone produces many extra notes. Require support
     # from two existing voices and a strong fundamental in the same attack.
     candidates = decode(output, .3, .18, 7)
+    if bend_candidates is not None:
+        # A moving pitch can split the start of a bend into pieces too
+        # short for the first decode. Never add these as independent picks.
+        bend_candidates.extend(x for x in candidates if x['confidence'] >= .5)
     anchors = [x for x in notes if 'reason' not in x]
     for n in sorted(candidates, key=lambda row: -row['confidence']):
         start, end, pitch = n['start'], n['end'], n['pitch']
         if not 40 <= pitch <= 83 or n['confidence'] < .22:
             continue
-        if any(x['pitch'] == pitch and x['end'] > start-STRUM_S and x['start'] < end+STRUM_S
+        left, right = onset_us(start) - STRUM_US, onset_us(end) + STRUM_US
+        if any(x['pitch'] == pitch and onset_us(x['end']) > left and onset_us(x['start']) < right
                for x in notes):
             continue
-        group = [x for x in anchors if abs(x['start']-start) <= STRUM_S]
+        group = [x for x in anchors if same_attack(x['start'], start)]
         nearby = {x['pitch'] for x in group}
         if not 2 <= len(nearby) < 6:
             continue
@@ -118,5 +291,10 @@ def detect(wav, *, refine=True):
         # An octave or fifth overtone can mimic another chord voice.
         if (peak(pitch) >= .45 and peak(pitch) > .55 * max(peak(pitch-12), peak(pitch-19))
                 and not possible_harmonic(n, group, peak)):
+            # An octave pair alone cannot corroborate its fifth partial.
+            if nearby == {pitch-28, pitch-16} and n['confidence'] < .32:
+                n['reason'] = 'possible fifth harmonic of an octave pair'
             notes.append(dict(n, recovered=True))
+    flag_resonance(notes, samples, rate)
+    flag_open_resonance(notes, samples, rate, capo)
     return notes

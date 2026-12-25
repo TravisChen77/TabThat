@@ -10,7 +10,9 @@ from time import perf_counter
 
 from scipy.optimize import linear_sum_assignment
 
-from fingering import MAX_FRET, STRUM_S, TUNING
+from exports import Position
+from fingering import MAX_FRET
+from timing import columns
 from pipeline import transcribe
 
 ONSET_S = .050
@@ -18,30 +20,33 @@ ONSET_S = .050
 
 def chord_indices(reference):
     """Reference voices in close-onset groups, anchored at the first attack."""
-    voices = set()
-    strings = set()
-    for i, n in sorted(enumerate(reference), key=lambda pair: pair[1]['start_s']):
-        if not strings or n['start_s'] - start > STRUM_S + 1e-9 or n['string'] in strings:
-            first, start = i, n['start_s']
-            strings.clear()
-        else:
-            voices.update((first, i))
-        strings.add(n['string'])
-    return voices
+    ordered = sorted((dict(n, index=i) for i, n in enumerate(reference)),
+                     key=lambda n: (n['start_s'], Position.model_validate(n).sounding_pitch(0)))
+    return {n['index'] for group in columns(ordered, 'start_s') if len(group) > 1
+            for n in group}
 
 
-def score(predicted, reference, duration_s, capo=0):
+def technique_matches(guess, label):
+    technique = label.get('technique')
+    if not technique or guess.get('technique') != technique:
+        return False
+    if technique != 'bend':
+        return True
+    amount = guess.get('bend_semitones')
+    return amount is not None and abs(label['bend_semitones'] - amount) <= .25
+
+
+def match_notes(predicted, reference, capo):
     """One-to-one pitch and onset matches, including repeated notes and unisons."""
     refs = defaultdict(list)
     preds = defaultdict(list)
     for i, n in enumerate(reference):
-        pitch = TUNING[n['string']-1] + capo + n['fret']
+        pitch = Position.model_validate(n).sounding_pitch(capo)
         refs[pitch].append(i)
     for n in predicted:
         preds[n['pitch']].append(n)
 
-    hits = set()
-    placed = 0
+    hits = {}
     for pitch, actual in refs.items():
         if pitch not in preds:
             continue
@@ -62,17 +67,62 @@ def score(predicted, reference, duration_s, capo=0):
             costs.append(row)
         for i, j in zip(*linear_sum_assignment(costs)):
             if costs[i][j] < invalid:
-                hits.add(actual[i])
-                placed += int(costs[i][j] % scale == 0)
+                hits[actual[i]] = guesses[j]
+    return hits
 
+
+def exact_positions(hits, reference):
+    return {i for i, n in hits.items()
+            if (n['string'], n['fret']) == (reference[i]['string'], reference[i]['fret'])}
+
+
+def compare_placements(baseline, reference, capo, guided_hits):
+    # A gesture can recover a harmonic or absorb a bend target. Compare
+    # placements only where both finished passes matched the same attack.
+    audio_hits = match_notes(baseline, reference, capo)
+    shared = audio_hits.keys() & guided_hits.keys()
+    audio = exact_positions(audio_hits, reference) & shared
+    guided = exact_positions(guided_hits, reference) & shared
+    cuts = [audio_hits[i]['end'] - guided_hits[i]['end'] for i in shared
+            if audio_hits[i]['end'] > guided_hits[i]['end']]
+
+    def release_error(hits):
+        if not shared:
+            return None
+        return 1000 * sum(abs(hits[i]['end'] - reference[i]['end_s']) for i in shared) / len(shared)
+
+    return dict(hits=len(shared), audio=len(audio), guided=len(guided),
+                audio_hits=len(audio_hits), guided_hits=len(guided_hits),
+                helped=len(guided - audio), hurt=len(audio - guided),
+                cuts=len(cuts), lost_s=sum(cuts),
+                audio_end_ms=release_error(audio_hits), guided_end_ms=release_error(guided_hits))
+
+
+def score(predicted, reference, duration_s, capo=0, *, compare=False, baseline=None):
+    if compare and baseline is None:
+        # Support callers scoring just the two fingering passes, before
+        # techniques. The batch evaluator supplies a full audio-only run.
+        baseline = [dict(n, end=n.get('audio_end', n['end'])) | n.get('audio_position', {})
+                    for n in predicted]
+    hits = match_notes(predicted, reference, capo)
+    placed = len(exact_positions(hits, reference))
     matched = len(hits)
     chord = chord_indices(reference)
     total = len(reference)
+    # Legacy references have no technique labels. Their absence cannot
+    # establish whether a predicted articulation was incorrect.
+    technique_hits = sum(technique_matches(n, reference[i]) for i, n in hits.items())
+    labeled = sum(bool(n.get('technique')) for n in reference)
+    suggested = sum(bool(n.get('technique')) for n in predicted)
     return dict(pitch_pct=100 * matched / total if total else None,
-                chord_pitch_pct=100 * len(hits & chord) / len(chord) if chord else None,
+                chord_pitch_pct=100 * len(hits.keys() & chord) / len(chord) if chord else None,
                 placement_pct=100 * placed / total if total else None,
+                technique_recall_pct=100 * technique_hits / labeled if labeled else None,
+                technique_precision_pct=100 * technique_hits / suggested if suggested and labeled else None,
                 spurious_per_min=(len(predicted) - matched) * 60 / duration_s,
-                missed=total - matched)
+                missed=total - matched,
+                precision_pct=100 * matched / len(predicted) if predicted else None,
+                paired=compare_placements(baseline, reference, capo, hits) if baseline is not None else None)
 
 
 def load_reference(path, metadata, duration):
@@ -87,15 +137,17 @@ def load_reference(path, metadata, duration):
         notes = data['notes']
         if not isinstance(notes, list) or type(data['capo']) is not int:
             return None, 'invalid'
-        released = [0.] * 6
+        previous = {}
         for n in sorted(notes, key=lambda n: n['start_s']):
-            start, end, s, f = n['start_s'], n['end_s'], n['string'], n['fret']
+            start, end = n['start_s'], n['end_s']
+            position = Position.model_validate(n)
+            last, released = previous.get(position.string, (None, 0.))
             if not (type(start) in (float, int) and type(end) in (float, int)
-                    and type(s) is int and 1 <= s <= 6
-                    and type(f) is int and 0 <= f <= MAX_FRET - metadata['capo']
-                    and released[s-1] <= start < end <= duration + .001):
+                    and position.fret <= MAX_FRET - metadata['capo']
+                    and released <= start < end <= duration + .001):
                 return None, 'invalid notes'
-            released[s-1] = end
+            position.check_transition(last)
+            previous[position.string] = position, end
         return notes, 'verified'
     except (ValueError, KeyError, AttributeError, TypeError):
         return None, 'invalid'
@@ -117,9 +169,10 @@ def evaluate_clip(row, args):
     meta = dict(sample_id=sample, schema_version='1.0', source_filename=filename,
                 source_checksum=checksum, tuning='standard', capo=capo)
     hints = args.vision_dir / f'{sample}.jsonl' if args.vision_dir else None
+    if hints and not hints.is_file():
+        hints = None
     start = perf_counter()
-    result = transcribe(source, capo=capo,
-                        vision_path=hints if hints and hints.is_file() else None)
+    result = transcribe(source, capo=capo, vision_path=hints)
     elapsed = perf_counter() - start
     result.pop('audio_url', None)
     draft = result | meta | dict(verified=False, kind='prediction', runtime_s=elapsed)
@@ -128,6 +181,9 @@ def evaluate_clip(row, args):
     duration = draft['duration_s']
     reference, status = load_reference(args.verified / f'{sample}.json', meta, duration)
     notes = draft['notes']
+    baseline = None
+    if reference is not None and hints and not result.get('vision_fallback'):
+        baseline = transcribe(source, capo=capo)['notes']
     columns = Counter(n['column'] for n in notes)
     dropped = len(draft['dropped'])
     return dict(sample=sample, capo=capo, duration=duration, elapsed=elapsed,
@@ -135,7 +191,7 @@ def evaluate_clip(row, args):
                 low=sum(n['confidence'] < .5 for n in notes),
                 chords=sum(count >= 2 for count in columns.values()),
                 vision=sum(bool(n.get('vision_used')) for n in notes),
-                status=status, metrics=score(notes, reference, duration, capo)
+                status=status, metrics=score(notes, reference, duration, capo, baseline=baseline)
                 if reference is not None else None)
 
 
@@ -149,7 +205,7 @@ def report(rows):
         'candidates. Only verified references can establish false positives. '
         'The Chords column counts tab columns containing two or more notes. Vision counts '
         'played notes that used a visual hint. Runtime includes extraction and '
-        'transcription, excluding checksums and generation of any vision files.',
+        'transcription, excluding checksums, vision file generation and the paired audio-only rerun.',
         '', '| Sample | Capo | Clip s | Detected | Played | Dropped | Low | Chords | Vision | Runtime s | Reference |',
         '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|',
     ]
@@ -164,18 +220,55 @@ def report(rows):
     else:
         lines.extend([
             'Pitch and string/fret use all verified notes as the denominator. '
-            'Chord pitch restricts this to voices in annotated chords. Matching '
+            'Precision uses all played predictions. Chord pitch is restricted to '
+            'voices in annotated chords. Matching '
             'uses sounding pitch and onset within 50 ms, one to one. '
             'See [scoring details](EVALUATION.md).', '',
-            '| Sample | Pitch | Chord pitch | String/fret | Spurious/min | Missed |',
-            '|---|---:|---:|---:|---:|---:|',
+            '| Sample | Pitch | Precision | Chord pitch | String/fret | Spurious/min | Missed |',
+            '|---|---:|---:|---:|---:|---:|---:|',
         ])
         for row in verified:
             m = row['metrics']
-            pct = [m['pitch_pct'], m['chord_pitch_pct'], m['placement_pct']]
+            pct = [m['pitch_pct'], m['precision_pct'], m['chord_pitch_pct'], m['placement_pct']]
             values = ' | '.join(f'{v:.1f}%' if v is not None else '—' for v in pct)
             lines.append(f"| {row['sample']} | {values} | "
                          f"{m['spurious_per_min']:.2f} | {m['missed']} |")
+        labeled = [r for r in verified if r['metrics'].get('technique_recall_pct') is not None]
+        if labeled:
+            lines.extend([
+                '', '## Technique labels', '',
+                'Only clips with verified technique labels are included. A pitch/onset match '
+                'must also have the same technique and, for a bend, an amount within 0.25 '
+                'semitone. Recall uses labeled techniques, precision uses all suggestions. '
+                'Placement is scored separately. A dash means there were no suggestions.', '',
+                '| Sample | Recall | Precision |', '|---|---:|---:|',
+            ])
+            for row in labeled:
+                recall = row['metrics']['technique_recall_pct']
+                precision = row['metrics']['technique_precision_pct']
+                value = '—' if precision is None else f'{precision:.1f}%'
+                lines.append(f"| {row['sample']} | {recall:.1f}% | {value} |")
+    paired = [r for r in verified if r['metrics']['paired'] is not None]
+    if paired:
+        lines.extend([
+            '', '## Audio-only and vision-guided fingering', '',
+            'Both runs include technique detection. Placement, cuts and mean absolute end '
+            'error use only reference notes matched by both runs. Helped and hurt count '
+            'placements correct only with guidance or only with audio, respectively.',
+            '', '| Sample | Audio hits | Guided hits | Shared | Audio exact | Guided exact | Helped | Hurt | Cuts | Lost s | Audio end ms | Guided end ms |',
+            '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|',
+        ])
+        for row in paired:
+            pair = row['metrics']['paired']
+            count = pair['hits']
+            rates = [f'{100 * pair[k] / count:.1f}%' if count else '—'
+                     for k in ('audio', 'guided')]
+            errors = [f'{pair[k]:.1f}' if count else '—'
+                      for k in ('audio_end_ms', 'guided_end_ms')]
+            lines.append(f"| {row['sample']} | {pair['audio_hits']} | {pair['guided_hits']} | "
+                         f"{count} | {rates[0]} | {rates[1]} | "
+                         f"{pair['helped']} | {pair['hurt']} | {pair['cuts']} | "
+                         f"{pair['lost_s']:.3f} | {errors[0]} | {errors[1]} |")
     return '\n'.join(lines) + '\n'
 
 

@@ -16,8 +16,8 @@ deactivate
 
 Keep the environment at `.venv-vision/` beside `vision.py`. Start the
 [main editor](README.md) from the audio environment. Choose a video,
-set **Fingering guidance** to **Calibrate video** and seek to an early,
-clear view of the fretboard. Enter two wire numbers and mark the four
+set **Fingering & technique guidance** to **Calibrate video** and seek to an early,
+clear view of the fretboard. Enter two wire numbers from 0 to 19 and mark the four
 corners in the order below. Count physical frets from the nut even with
 a capo. Select **Transcribe**. The browser sends the original recording
 and the four points together.
@@ -27,7 +27,10 @@ matches the selected time against video presentation timestamps and
 rescales the oriented video coordinates. Frames before calibration have
 no direct hint. The worker skips the annotated MP4 and passes temporary
 JSONL to the audio pipeline. Exiting the request removes these files.
-The editor's **Auto** mode can reuse saved hints for a manifest match.
+The editor's **Auto** mode can reuse saved hints for a manifest match or
+use the embedded video checksum when there is no configured manifest.
+Only checksum-matched tracking can guide fingering or confirm a [technique](TECHNIQUES.md).
+Files missing a checksum fall back to audio alone.
 To retain a visual overlay or hints for later use, use the standalone
 tool below.
 
@@ -38,6 +41,12 @@ If the worker is busy, unavailable, fails, or exceeds six minutes,
 the editor reports the fallback and returns the audio draft. For
 videos the browser cannot display, use the standalone calibration
 tool and attach its JSONL to the original upload.
+
+## How hints reach the score
+
+The tracker projects the previous hand into the current fretboard view before smoothing. It measures fingertip motion relative to the board, so a camera pan or zoom with a stationary hand should preserve contact. Missing hands or unreliable board geometry break the contact history. Regenerate older JSONL files to benefit from the motion correction.
+
+The importer estimates frame spacing from video timestamps. It needs a supported frame within 55 ms of the attack and at least two consistent, consecutive observations. The window expands at low frame rates. A skipped timestamp can span up to 2.1 frame periods, capped at 125 ms. An explicit unknown or lost frame breaks continuity. The editor reports missing, unsupported and inconsistent evidence.
 
 ## Standalone tracker
 
@@ -76,8 +85,14 @@ original timeline is preserved. For camera cuts use separate clips.
 
 Attach the downloaded predictions JSONL in the audio app alongside the same
 original recording. Frame zero contains a `source_checksum` (MD5 of the source
-bytes) for matching with the recording. Older JSONL can lack this field.
-The editor uses supported, stable absolute hand ranges to guide fingering.
+bytes) for matching with the recording. Regenerate older JSONL without a matching checksum.
+The editor considers hand ranges and fingertip contacts independently.
+Each needs a continuous run including the closest frame and covering at
+least half the onset window. Two frames cap the weight at 0.65. Contacts
+require both neighboring wires, a visible fingertip and a score of at least
+0.6. A supported string narrows the evidence to that string. The editor
+adds the first video presentation offset to frame times and preserves initial
+audio silence. Variable frame rates can still affect which frame is selected.
 Audio provides pitch and timing, including when no visual evidence survives.
 
 ## Calibrating the fretboard
@@ -141,13 +156,11 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   from 0 to 1 for the candidate, not a calibrated probability. Unknown
   contacts score zero. A resting or hovering finger can look pressed.
   The tool cannot infer sounding notes, open strings or barre coverage.
-- `hand_fret_range` projects the index finger landmarks and maps them to
-  fractional frets using adjacent wire spacing. It discards landmarks
-  outside the frame and points more than two frets from
-  the median. If fewer than two points survive, it tries the middle, ring,
-  then pinky and shifts the inferred range down by one, two, or three frets.
-  With a usable finger, `low` starts half a fret below the lowest point
-  after that adjustment, and `high` starts 3.5 frets above `low`.
+- `hand_fret_range` projects each finger into fractional frets and rejects
+  outliers more than two frets from its median. Each finger estimates a
+  3.5-fret range starting half a fret below its lowest retained point, shifted
+  down by zero to three frets from index to pinky. Estimates within two frets
+  of the median start are averaged by confidence. Disagreement lowers confidence.
 - Ranges are clipped to frets 0–19 and to within three frets of
   the calibrated end wires. `center` is the midpoint after clipping.
   Fingers entirely beyond that zone or far from the neck are skipped.
@@ -171,7 +184,8 @@ around the previous frame's hand landmarks excludes the moving hand from point
 selection. OpenCV's `findHomography` uses RANSAC to estimate the perspective
 change and update the quadrilateral. The tracker rejects invalid shapes and
 area changes over 25% in one frame. It withholds geometry during tracking gaps
-and returns to the original calibration corners after five consecutive failures.
+and retries from the last tracked frame. Resuming requires separated wire
+anchors and at least three supported strings. A cut can require recalibration.
 
 Every tenth frame with a successful optical-flow update, the tracker compares
 predicted wires with nearby peaks in the rectified board. When at least half
@@ -180,7 +194,7 @@ quadrilateral toward the peaks by up to 27 pixels in the rectified strip.
 If offsets vary consistently along the neck, it also adjusts the board length
 along that axis by up to 2% around its center.
 It skips this correction when detected hand landmarks cover more than half
-the board or when the tracker has just returned to the calibration corners.
+the board or on the initial calibration frame.
 The translated board must improve wire support and retain string evidence
 before the tracker keeps the correction. The alignment check counts peaks
 within 16% of local wire spacing against the original formula grid, using
@@ -200,8 +214,7 @@ the local spacing. The closest matches are assigned first and the positions
 stay in fret order. Missing wires are interpolated between detections or
 extrapolated at the ends using the relative equal-temperament spacing. The
 tracker takes the median of the last five wire estimates with enough anchors.
-It keeps that median through frames with no matching peaks and uses the
-formula grid if it has no detection history. Re-anchoring or accepting a quad
+Losing tracking, losing wire anchors or accepting a quad
 correction clears the history. String positions use horizontal gradients
 near six expected rows.
 
@@ -244,3 +257,33 @@ individual frame predictions.
 - The analyzer still runs separately. Moving necks, misleading edges or
   a hidden palm can still yield bad ranges or no hint. Inspect the overlay
   and omit the JSONL if calibration drifts. Missing hints default to audio.
+
+## Checking position changes
+
+With checksum-matched tracking, choose **Show tracking** beside **Video**.
+The overlay shows estimated physical frets for the index, middle, ring and
+pinky (I, M, R, P), plus the sounding tab on each string. Tab frets are
+relative to the capo. The fingers can hover. A displayed number alone
+does not establish contact.
+
+The solver uses a cluster of visible tips on a calibrated board even when
+palm tracking is weak. Repeated contact from the same finger carries more
+weight when the string also matches. A change of at least 2.5 frets between
+nearby supported attacks reduces the cost of moving the hand. A short gap
+can borrow a position only when stable frames on both sides agree. The
+overlay labels these estimates separately. It never invents a contact
+during a gap. Audio-only clips retain the original fingering path.
+
+To check the private acoustic regression locally, regenerate predictions
+before running the test. The test skips if the local output is absent.
+
+```sh
+.venv/bin/python evaluate.py --vision-dir out/vision --output out/shifts --report out/shifts.md
+.venv/bin/python -m unittest -v test_positions
+```
+
+On the 25-clip run, eight recordings had saved calibration. Compared with
+the previous technique-aware drafts, 49 placements changed, with the same
+1,326 pitches and onsets. TT-0009 moved to B-string fret 10 at 26.86 s.
+The observed movement supports a higher position. Exact fingerings still
+need review against the player's tab.
