@@ -117,6 +117,36 @@ class VisionHintTests(unittest.TestCase):
             frames[0]['hand_fret_range']['high'] = 11
             self.assertNotIn('hand_range', read())
 
+    def test_contacts_at_video_cadence_and_tracking_gaps(self):
+        from fingering import assign
+        frame = dict(mode='manual', source_checksum='abc',
+                     hand_fret_range=dict(absolute=True, low=4, high=7.5, confidence=.97),
+                     wires=[dict(number=i, supported=True) for i in (4, 5, 7)],
+                     strings=[dict(number=2, supported=True)],
+                     fingers={'index': dict(contact='possible', visible=True, fret=5,
+                                            string=2, confidence=.98)})
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'hints.jsonl'
+
+            def read(times, onset=.5, lost=None):
+                path.write_text('\n'.join(json.dumps(dict(frame, time_s=t, tracking_lost=i == lost))
+                                          for i, t in enumerate(times)))
+                n = dict(pitch=64, start=onset, end=1, confidence=.9)
+                apply_hints([n], path, 'abc', 1)
+                return n
+
+            for fps in (12, 15, 18, 19, 20, 24, 30, 60):
+                with self.subTest(fps=fps):
+                    n = read([i/fps for i in range(fps)])
+                    self.assertIn('hand_range', n)
+                    self.assertIn('contacts', n)
+                    self.assertEqual(assign([n])[0][0]['string'], 2)
+            self.assertIn('contacts', read([.34, .41, .488, .57, .64]))
+            self.assertIn('contacts', read([.34, .373, .406, .439, .502, .57, .603, .636]))
+            for n in (read([.33, .5, .67]), read([.42, .5, .58], lost=1)):
+                self.assertNotIn('hand_range', n)
+                self.assertNotIn('contacts', n)
+
     def test_occlusion_and_crops(self):
         r = dict(absolute=True, low=6, high=9, confidence=.9)
         frame = dict(mode='manual', hand_fret_range=r,

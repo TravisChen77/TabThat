@@ -7,6 +7,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/editor.css">
   <script src="/editor.js" defer></script>
+  <script src="/drafts.js" defer></script>
   <script src="/transport.js" defer></script>
   <script src="/score.js" defer></script>
   <script src="/intake.js" defer></script>
@@ -95,7 +96,7 @@
     <div id="studio">
       <div class="panel sheet">
         <div class="row between sheet-head">
-          <h2>Guitar tab</h2><div class="row"><button id="uncertain">Next low score</button><button id="follow" aria-pressed="true">Follow</button></div>
+          <h2>Guitar tab</h2><div class="row"><button id="uncertain">Next flagged</button><button id="follow" aria-pressed="true">Follow</button></div>
         </div>
         <div id="tab" aria-label="Editable guitar tab" role="group"></div>
         <div class="row tools">
@@ -142,7 +143,11 @@
         </section>
       </aside>
     </div>
-    <div class="row between foot"><span id="evidence"></span><span><mark>Amber</mark> · Model score below 0.5</span></div>
+    <div class="row between foot"><span id="evidence"></span><span><mark>Amber</mark> · Low score, disputed placement or shortened sustain</span></div>
+    <div class="row foot" id="draft" hidden>
+      <span role="status" id="draft-status"></span>
+      <button id="discard-draft" type="button">Discard draft</button>
+    </div>
     <details><summary>Original predictions</summary><pre id="json"></pre></details>
   </section>
 </main>

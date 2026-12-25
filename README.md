@@ -14,7 +14,7 @@ python3.11 -m venv .venv
 
 Open [TabThat](http://127.0.0.1:8000). Try **Guitar riff** or **Scale** for an audio demo. To see synchronized video, drop a recording into the upload area and click **Transcribe**.
 
-Use trusted files on localhost. Uploads go to temporary storage. Changes live in this page until exported. The audio environment includes ffmpeg via imageio-ffmpeg and Spotify Basic Pitch with ONNX. Warnings about unused model runtimes are expected. No training, hosted transcription service or API key is required.
+Use trusted files on localhost. Uploads go to temporary storage. The editor saves working drafts in local browser storage. Export a copy for permanent storage. The audio environment includes ffmpeg via imageio-ffmpeg and Spotify Basic Pitch with ONNX. Warnings about unused model runtimes are expected. No training, hosted transcription service or API key is required.
 
 ## Review a recording
 
@@ -22,18 +22,27 @@ Use trusted files on localhost. Uploads go to temporary storage. Changes live in
 2. **Auto** uses saved hand-position hints from `out/vision/TT-####.jsonl` for a recording matched by filename and checksum in the optional manifest. Otherwise it uses audio alone. Choose **Calibrate video** after [installing the optional tracker](VISION.md) to mark two numbered fret wires with four clicks and analyze the video in the same upload. You can also choose **Audio only** or **Attach vision file**. Check the status below the editor to see how much visual evidence was used.
 3. Press **Play** or click the video. The moving blue line follows playback and sounding frets light up. Click the staff to seek, or use the scrubber, speed selector and repeat button. **Follow** scrolls to the playing row. The browser displays the original video locally when it supports the codec. The extracted audio and tab work independently of video playback.
 4. Switch between **Original** and **Synth** at any point. Select a fret or step with the arrow keys to preview one note. Original plays about 1.5 seconds of recording, starting up to half a second before the attack. Synth plays the selected pitch. During full playback it plays the edited tab. The inspector stays on the selected note.
-5. Amber marks model scores below 0.5. These scores are uncalibrated. Use **Next low score**, cycle fingerings, adjust timing or delete a note. Use **+ Chord note** for a missing voice and **+ At playhead** for a missed attack. Check dropped detections when a chord sounds thin. Edits reject same-string overlaps. **Undo** reverses changes.
+5. Amber marks model scores below 0.5, disputed contacts, fingers lifted for a position change and sustains shortened by vision. These scores are uncalibrated. Use **Next flagged** to review them. **Cycle fingering** checks all pitch-equivalent positions against the current tab, including strings freed by edits. Use **+ Chord note** for a missing voice and **+ At playhead** for a missed attack. Check dropped detections when a chord sounds thin. Edits reject same-string overlaps. **Undo** reverses changes.
 6. **Export** downloads the edited ASCII text, MIDI or annotation JSON. The score groups attacks on distinct strings within 55 ms of the first onset. MIDI and JSON preserve individual timings. For JSON, provide an ID like `TT-0002`. Save drafts under `02-annotations/pending/`. Only after checking the entire performance, tick the verification box and save `TT-####.json` under `02-annotations/verified/`. Editing clears verification.
+
+## Recover an edit
+
+Use **Apply** or **Cancel** before switching notes or recordings. After a reload, transcribe the same recording in the same browser, at the same address, with the same capo and blank-tab setting. Accept the restore prompt to recover applied edits and unfinished fields. **Undo** treats all previously applied changes as one step. **Discard draft** clears the local copy and returns to the initial tab. A restored draft always needs fresh verification.
+
+The browser saves note positions, timing, selection and pending form values under the recording checksum. Audio, video and verification stay out of the draft. Browser storage can be cleared, blocked or unavailable. Use JSON export for a separate copy, especially on a shared machine.
+
+## How the draft is chosen
+
+The detector checks short isolated pitches for a fresh attack and a strong fundamental in the waveform. Fast playing, overlapping voices and overtones can still cause misses or extras.
 
 The audio pass selects notes. A second pass uses visual evidence to choose
 strings for those same notes. A changed note shows its audio-only position.
 The editor reports how many placements changed. The counts do not measure
 accuracy. Day 3 batch results describe the original PR before this integration.
 
-During a 55 ms strum, overlapping notes need distinct strings. Later ordinary
-attacks may replace a ringing note, especially for a repeated pitch or a
-supported finger contact. Optional recovered tones cannot cut off a sustain.
-The seven-fret span limit can exclude unconventional chord shapes.
+Strums use a 55 ms inclusive window anchored to the first attack, rounded to microseconds. A sounding note constrains the hand until its release, including across strums. The solver checks a seven-fret span and estimates the minimum number of fingers, allowing barres. If a new position requires lifting a finger, the inspector shows the earlier release. These checks approximate ordinary playing and can exclude unusual techniques.
+
+One broad hand range alone cannot cut more than 100 ms from an audio sustain. Larger cuts require strong contacts on both attacks or consistent ranges across a short overlapping run. The inspector shows the time lost. Optional recovered chord tones cannot cut a sustain. The [paired evaluation](EVALUATION.md) compares placement and release times on verified clips.
 
 For the original predictions including confidence, alternatives and dropped notes, expand **Original predictions** or call the API.
 
@@ -70,6 +79,6 @@ For an optional end-to-end browser test, keep the editor running on port 8000 an
 .venv/bin/python browser_smoke.py --port 8000
 ```
 
-This creates a temporary MP4 from the scale fixture, tests playback, seeking, looping, editing and downloads, and checks the phone layout, blank tab and audio demo.
+This creates a temporary MP4 from the scale fixture, tests playback, seeking, looping, editing and downloads, and checks mobile layout, blank tabs, draft recovery and fingering alternatives after edits.
 
 [Day 3 results](DAY3.md) · [Per-clip diagnostics](EVAL-DAY3.md) · [Model comparison](MODEL_COMPARISON.md) · [Chord checks](CHORDS.md) · [Day 2 report](REPORT.md)

@@ -269,6 +269,7 @@ class Fingers:
     def __init__(self):
         self.previous = None
         self.previous_raw = None
+        self.previous_board = None
         self.velocity = None
         self.last = -1
 
@@ -291,9 +292,21 @@ class Fingers:
                 )
             else:
                 points = hands[0]
+        if board is not None and not anchored(board):
+            board = None
         old = self.previous if t - self.last <= 0.15 else None
         dt = max(0.001, t - self.last)
+        previous_uv = None
+        if board is not None and self.previous_board is None:
+            old = None
+        if old is not None and board is not None:
+            # Carry the filter history with the guitar before smoothing.
+            previous_uv = project(self.previous_board, old)
+            inverse = np.linalg.inv(board[0])
+            old = project(inverse, previous_uv)
+            self.previous_raw = project(inverse @ self.previous_board, self.previous_raw)
         if points is not None:
+            self.previous_board = board[0] if board is not None else None
             raw = points
             if old is not None and np.linalg.norm(points[0] - old[0]) < 100:
                 rate = 2 * np.pi * dt
@@ -314,8 +327,10 @@ class Fingers:
                 (np.minimum(raw, points) >= 0)
                 & (np.maximum(raw, points) < extent)
             ).all(axis=1)
-        if board is not None and not anchored(board):
-            board = None
+        else:
+            self.previous = self.previous_board = None
+        if old is None:
+            previous_uv = None
         output = {}
         index_speed = None
         for name, tip in TIPS.items():
@@ -336,14 +351,14 @@ class Fingers:
             (x, y), joint = project(mat, points[[tip, tip - 1]])
             pred["uv"] = [float(x / W), float(y / H)]
             i = int(np.searchsorted(xs, x))
-            if not 0 < i < len(xs) or not 0 <= y <= H or old is None:
+            if not 0 < i < len(xs) or not 0 <= y <= H or previous_uv is None:
                 continue
             if not (matched[i - 1] or matched[i]):
                 continue
             phase = (x - xs[i - 1]) / (xs[i] - xs[i - 1])
             j = int(abs(rows - y).argmin())
             distance = abs(rows[j] - y)
-            speed = np.linalg.norm(project(mat, [old[tip]])[0] - [x, y]) / dt / H
+            speed = np.linalg.norm(previous_uv[tip] - [x, y]) / dt / H
             if name == "index":
                 index_speed = speed
             orientation = abs(y - joint[1]) / (1 + np.linalg.norm(joint - [x, y]))

@@ -77,7 +77,7 @@ def review_file(sample: str, x_tabthat: str = Header('')):
 
 
 @app.get('/{asset}')
-def editor(asset: Literal['editor.css', 'editor.js', 'intake.js', 'score.js', 'transport.js']):
+def editor(asset: Literal['editor.css', 'editor.js', 'drafts.js', 'intake.js', 'score.js', 'transport.js']):
     return FileResponse(Path(__file__).with_name(asset))
 
 

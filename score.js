@@ -83,7 +83,7 @@ function drawScore(columns) {
         if (!n) continue
         const button = document.createElement('button')
         button.textContent = n.fret
-        button.className = 'note' + (lowScore(n) ? ' low' : '')
+        button.className = 'note' + (needsReview(n) ? ' low' : '')
         button.style.top = ((s-1)*20)+'%'
         button.style.left = position(col.start)+'%'
         button.title = 'String '+s+', fret '+n.fret+' at '+time(n.start)+' s'

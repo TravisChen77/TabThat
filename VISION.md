@@ -39,6 +39,12 @@ the editor reports the fallback and returns the audio draft. For
 videos the browser cannot display, use the standalone calibration
 tool and attach its JSONL to the original upload.
 
+## How hints reach the score
+
+The tracker projects the previous hand into the current fretboard view before smoothing. It measures fingertip motion relative to the board, so a camera pan or zoom with a stationary hand should preserve contact. Missing hands or unreliable board geometry break the contact history. Regenerate older JSONL files to benefit from the motion correction.
+
+The importer estimates frame spacing from video timestamps. It needs a supported frame within 55 ms of the attack and at least two consistent, consecutive observations. The window expands at low frame rates. A skipped timestamp can span up to 2.1 frame periods, capped at 125 ms. An explicit unknown or lost frame breaks continuity. The editor reports missing, unsupported and inconsistent evidence.
+
 ## Standalone tracker
 
 ```sh

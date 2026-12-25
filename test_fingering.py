@@ -123,3 +123,66 @@ class FingeringTests(unittest.TestCase):
         notes, dropped = assign([note(40), dict(note(42, .3), recovered=True, confidence=.3)])
         self.assertEqual(notes[0]['end'], 1)
         self.assertEqual(dropped[0]['pitch'], 42)
+
+    def test_sustains_constrain_the_shape_until_release(self):
+        for t in (.056, .5):
+            played, dropped = assign([note(41), note(83, t)])
+            self.assertFalse(dropped)
+            self.assertEqual(played[0]['end'], t)
+            self.assertTrue(played[0]['damped'])
+            self.assertEqual(played[0]['detected_end'], 1)
+        played, dropped = assign([note(41), dict(note(83, .3), recovered=True)])
+        self.assertEqual(played[0]['end'], 1)
+        self.assertEqual(dropped[0]['pitch'], 83)
+
+    def test_barres_and_independent_fingers(self):
+        from fingering import playable_shape
+        self.assertTrue(playable_shape((1, 1, 2, 3, 3, 1)))
+        self.assertTrue(playable_shape((1, 2, None, 3, 4, 1)))
+        self.assertFalse(playable_shape((1, 2, 0, 3, 4, 1)))
+        played, dropped = assign([note(p) for p in (41, 47, 53, 59, 64, 70)])
+        self.assertEqual(len(played), 5)
+        self.assertEqual(len(dropped), 1)
+
+    def test_one_hand_range_cannot_truncate_sustained_bass(self):
+        for t in (.056, .3):
+            for confidence in (.8, .98):
+                played, dropped = assign([note(47), dict(note(48, t), hand_range=(1, 4.5, confidence))])
+                self.assertFalse(dropped)
+                self.assertTrue(played[1]['vision_used'])
+                self.assertEqual([n['end'] for n in played], [1, 1])
+
+    def test_guided_release_requires_support_on_both_attacks(self):
+        second = dict(note(48, .3), contacts=[(5, 3, .98)])
+        played, _ = assign([note(47), second])
+        self.assertEqual(played[0]['end'], 1)
+        played, _ = assign([dict(note(47), contacts=[(5, 2, .97)]), second])
+        self.assertEqual(played[0]['end'], .3)
+        self.assertEqual(played[0]['audio_end'], 1)
+        self.assertEqual(played[0]['audio_position'], dict(string=6, fret=7))
+
+    def test_contact_after_rest_and_conflicting_chord(self):
+        contact = dict(contacts=[(2, 5, .98)], hand_range=(4, 7.5, .97))
+        played, _ = assign([note(83, 0, .5), dict(note(64, 1.5, 2), **contact)])
+        self.assertEqual((played[1]['string'], played[1]['fret']), (2, 5))
+        chord, _ = assign([note(83), dict(note(64), **contact)])
+        self.assertTrue(chord[0]['placement_conflict'])
+        self.assertIn('string 2, fret 5', chord[0]['vision_evidence'])
+
+    def test_shift_invariant_strum_window_and_chained_attacks(self):
+        from evaluate import chord_indices
+        from pipeline import render
+        for offset in (0, .5, 12.34):
+            for dt in (.054, .055, .056):
+                together = dt <= .055
+                first = note(40, offset, offset+1)
+                second = note(41, offset+dt, offset+1)
+                _, dropped = assign([first, second])
+                self.assertEqual(len(dropped), int(together))
+                pair, _ = assign([first, dict(second, pitch=45)])
+                self.assertEqual(render(pair, [])['notes'][1]['column'], int(not together))
+                indices = chord_indices([dict(n, start_s=n['start']) for n in pair])
+                self.assertEqual(bool(indices), together)
+        played, dropped = assign([note(40), note(45, .04), note(41, .08)])
+        self.assertFalse(dropped)
+        self.assertEqual([n['column'] for n in render(played, [])['notes']], [0, 0, 1])

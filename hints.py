@@ -4,7 +4,10 @@ from bisect import bisect_left
 from math import isfinite
 from statistics import median
 
-from fingering import STRUM_S
+# Independent of musical strumming speed. A long hole must not count as
+# continuous support even if the reported frame rate is very low.
+MAX_FRAME_GAP = .125
+MAX_NEAREST = .055
 
 
 def _range(frame):
@@ -69,24 +72,34 @@ def apply_hints(notes, path, checksum, duration, offset=0.):
 
     if not identified:
         raise ValueError('Missing recording checksum. Regenerate vision analysis for this clip.')
-    count = 0
+    steps = [b-a for a, b in zip(times, times[1:]) if 0 < b-a <= MAX_FRAME_GAP]
+    period = median(steps) if steps else 1/30
+    # Allow one dropped frame, with a small margin for timestamp jitter.
+    gap_limit = min(MAX_FRAME_GAP, period * 2.1)
+    # Always allow a neighboring frame on either side at low frame rates.
+    before, after = max(.075, period * 1.05), max(.090, period * 1.05)
+    count = distant = unsupported = unstable = 0
     for n in notes:
         t = n['start']
         center = bisect_left(times, t)
         nearest = min(range(max(0, center-1), min(len(times), center+1)),
                       key=lambda i: abs(times[i]-t), default=None)
-        if nearest is None or abs(times[nearest] - t) > STRUM_S:
+        if nearest is None or abs(times[nearest] - t) > MAX_NEAREST:
+            distant += 1
             continue
-        start, end = bisect_left(times, t-.075), bisect_left(times, t+.09)
+        if not ranges[nearest] and not contacts[nearest]:
+            unsupported += 1
+            continue
+        start, end = bisect_left(times, t-before), bisect_left(times, t+after)
         # Range and fingertip evidence can fail independently. Each must
         # have uninterrupted support at the onset, including the nearest frame.
         def run(supported):
             if not supported(nearest):
                 return []
             left = right = nearest
-            while left > start and times[left] - times[left-1] <= STRUM_S and supported(left-1):
+            while left > start and times[left] - times[left-1] <= gap_limit and supported(left-1):
                 left -= 1
-            while right+1 < end and times[right+1] - times[right] <= STRUM_S and supported(right+1):
+            while right+1 < end and times[right+1] - times[right] <= gap_limit and supported(right+1):
                 right += 1
             size = right - left + 1
             return range(left, right+1) if size >= 2 and 2 * size >= end-start else []
@@ -108,4 +121,10 @@ def apply_hints(notes, path, checksum, duration, offset=0.):
             n['contacts'] = stable
         if stable or use_range:
             count += 1
-    return f'Vision supplied hints for {count} of {len(notes)} candidate notes.'
+        else:
+            unstable += 1
+    summary = f'Vision supplied hints for {count} of {len(notes)} candidate notes.'
+    if count < len(notes):
+        summary += (f' {distant} lacked a nearby frame, {unsupported} lacked visible support, '
+                    f'{unstable} lacked consistent frames.')
+    return summary

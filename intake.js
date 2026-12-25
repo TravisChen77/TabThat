@@ -151,7 +151,7 @@ $('upload').onsubmit = async e => {
       width:frame.width, height:frame.height}))
   }
   for (const name of ['capo','sample_id']) if (!form.get(name)) form.delete(name)
-  if (undo.length && !confirm('Replace your current draft? Unsaved edits will be lost.')) return
+  if (hasChanges() && !confirm('Leave this draft? Changes that could not be saved locally will be lost.')) return
   const blank = $('blank').checked
   $('intake').inert = true
   $('transcribe').textContent = 'Working…'
@@ -174,7 +174,7 @@ $('upload').onsubmit = async e => {
     $('json').textContent = JSON.stringify(clip,null,2)
     openEditor()
     resetPlayer(source, audio_url)
-    render(notes[0])
+    startDraft(blank)
     resetTimer(blank)
     $('blank').checked = false
     status('message')
@@ -190,6 +190,7 @@ function openEditor() {
   window.scrollTo(0,0)
 }
 $('new').onclick = () => {
+  if (!canLeaveNote()) return
   pauseTransport()
   if (timerStart) $('timer').click()
   $('intake').hidden = $('back').hidden = false

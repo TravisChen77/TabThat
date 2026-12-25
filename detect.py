@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 from scipy.io.wavfile import read
 
-from fingering import STRUM_S
+from timing import STRUM_US, onset_us, same_attack
 
 
 @cache
@@ -72,6 +72,38 @@ def missing_root(note, group, peak):
     return peak(pitch, require_peak=False) < .05 * min(peak(pitch+12), peak(pitch+19))
 
 
+def fresh_pluck(samples, rate, start, pitch):
+    """Require a local energy rise and a dominant fundamental near the onset."""
+    # The model can place the onset a few frames before the waveform rises.
+    # Look for a quiet trough next to the attack, not just a loud sustain.
+    left = max(0, round((start - .025) * rate))
+    block = round(rate * .005)
+    signal = samples[left:left + 16*block].astype(float)
+    if len(signal) < 10*block:
+        return False
+    energy = np.mean(signal[:len(signal)//block*block].reshape(-1, block)**2, axis=1)
+    rise = any(np.mean(energy[i:i+3]) > 5 * max(1, np.mean(energy[i-2:i]))
+               for i in range(2, min(12, len(energy)-2)))
+    if not rise:
+        return False
+    window = samples[round(start*rate):round((start+.060)*rate)]
+    return strengths(window, rate, 0)(pitch, require_peak=False) >= .65
+
+
+def short_attacks(output, samples, rate, notes):
+    """Supplement isolated plucks without treating chord partials as a new strum."""
+    fast = decode(output, length=3)
+    for n in sorted(fast, key=lambda row: -row['confidence']):
+        t, pitch = n['start'], n['pitch']
+        if not (40 <= pitch <= 83 and n['confidence'] >= .35
+                and 0 <= t < n['end'] <= t + .14):
+            continue
+        if any(same_attack(t, old['start']) for old in notes):
+            continue
+        if fresh_pluck(samples, rate, t, pitch):
+            notes.append(dict(n, short_attack=True))
+
+
 def detect(wav, *, refine=True):
     from basic_pitch.inference import run_inference
     rate, samples = read(wav)
@@ -81,7 +113,10 @@ def detect(wav, *, refine=True):
         return []
     output = run_inference(str(wav), model())
     notes = decode(output)
-    if not refine or len(notes) < 2:
+    if not refine:
+        return notes
+    short_attacks(output, samples, rate, notes)
+    if len(notes) < 2:
         return notes
 
     # Retain suspected overtones as reviewable events. The audio app
@@ -90,7 +125,7 @@ def detect(wav, *, refine=True):
         if not 40 <= n['pitch'] <= 83 or n['confidence'] >= .5:
             continue
         group = [x for x in notes if abs(n['pitch'] - x['pitch']) in (12, 19)
-                 and abs(x['start'] - n['start']) <= STRUM_S]
+                 and same_attack(x['start'], n['start'])]
         if not group:
             continue
         peak = strengths(samples, rate, n['start'])
@@ -107,10 +142,11 @@ def detect(wav, *, refine=True):
         start, end, pitch = n['start'], n['end'], n['pitch']
         if not 40 <= pitch <= 83 or n['confidence'] < .22:
             continue
-        if any(x['pitch'] == pitch and x['end'] > start-STRUM_S and x['start'] < end+STRUM_S
+        left, right = onset_us(start) - STRUM_US, onset_us(end) + STRUM_US
+        if any(x['pitch'] == pitch and onset_us(x['end']) > left and onset_us(x['start']) < right
                for x in notes):
             continue
-        group = [x for x in anchors if abs(x['start']-start) <= STRUM_S]
+        group = [x for x in anchors if same_attack(x['start'], start)]
         nearby = {x['pitch'] for x in group}
         if not 2 <= len(nearby) < 6:
             continue

@@ -47,6 +47,29 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(score(notes, [], 60)['spurious_per_min'], 2)
         self.assertIsNone(score([], [], 60)['pitch_pct'])
 
+    def test_paired_placement_counts_exclude_unmatched_pitches(self):
+        truth = [reference(0, 2, 5), reference(.5, 1, 0), reference(.8, 4, 0)]
+        audio = dict(string=1, fret=0)
+        notes = [dict(played(0, 64, 2, 5), audio_position=audio, audio_end=.2),
+                 dict(played(.5, 64, 2, 5), audio_position=audio),
+                 played(.8, 40, 6, 0)]
+        metrics = score(notes, truth, 1, compare=True)
+        pair = metrics['paired']
+        self.assertAlmostEqual(metrics['precision_pct'], 200/3)
+        self.assertEqual((pair['hits'], pair['audio'], pair['guided']), (2, 1, 1))
+        self.assertEqual((pair['helped'], pair['hurt'], pair['cuts']), (1, 1, 1))
+        self.assertAlmostEqual(pair['lost_s'], .1)
+        self.assertAlmostEqual(pair['audio_end_ms'], 50.)
+        self.assertAlmostEqual(pair['guided_end_ms'], 0.)
+        self.assertIsNone(score([], truth, 1, compare=True)['paired']['audio_end_ms'])
+
+    def test_swapped_unisons_still_match_both_placements(self):
+        truth = [reference(0, 1, 0), reference(0, 2, 5)]
+        notes = [dict(played(0, 64, 2, 5), audio_position=dict(string=1, fret=0)),
+                 dict(played(0, 64, 1, 0), audio_position=dict(string=2, fret=5))]
+        pair = score(notes, truth, 1, compare=True)['paired']
+        self.assertEqual((pair['audio'], pair['guided'], pair['helped'], pair['hurt']), (2, 2, 0, 0))
+
     def test_unisons_and_duplicates(self):
         refs = [reference(0, 1, 0), reference(0, 2, 5)]
         notes = [played(0, 64, 2, 5), played(0, 64, 1, 0), played(0, 64, 3, 9)]
@@ -103,6 +126,14 @@ class ManifestTests(unittest.TestCase):
                 (self.verified / 'TT-0013.json').write_text(json.dumps(label))
                 main(self.args)
                 self.assertEqual('100.0%' in self.report.read_text(), not change)
+
+    def test_paired_report_needs_both_a_verified_reference_and_vision_file(self):
+        (self.verified / 'TT-0013.json').write_text(json.dumps(self.label))
+        main(self.args)
+        self.assertIn('Guided exact', self.report.read_text())
+        self.hints.unlink()
+        main(self.args)
+        self.assertNotIn('Guided exact', self.report.read_text())
 
     def test_refuse_checksum_mismatch_before_transcription(self):
         self.source.write_bytes(b'different')

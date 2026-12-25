@@ -43,6 +43,22 @@ class GeometryTests(unittest.TestCase):
             _, fingers, region = tracker.update([points], board, 3, 6, t, (1000, 500))
         return fingers['index'], region
 
+    def test_camera_pan_and_zoom_preserve_contact_but_finger_motion_does_not(self):
+        for pan, zoom in ((12, 0), (0, .08), (12, .08)):
+            tracker = vision.Fingers()
+            for i in range(7):
+                transform = np.array([[1 + zoom*i, 0., pan*i], [0., 1 + zoom*i, 0.], [0., 0., 1.]])
+                board = (np.linalg.inv(transform), vision.grid(6), [True]*7,
+                         np.arange(10, 120, 20), [True]*6)
+                hand = np.tile(np.float32([260, 70]), (21, 1))
+                hand[8] = [260, 50 if i < 6 else 5]
+                points = vision.project(transform, hand)
+                _, fingers, _ = tracker.update([points], board, 3, 6, i/30, (2000, 500))
+                if 0 < i < 6:
+                    self.assertEqual(fingers['index']['fret'], 5)
+                    self.assertAlmostEqual(fingers['index']['confidence'], .89, delta=.01)
+            self.assertEqual(fingers['index']['contact'], 'unknown')
+
     def test_unknown_with_no_anchors_or_distant_hand(self):
         for matches, y in [([False]*7, 50), ([True]*7, 390)]:
             finger, region = self.estimate(matches, y=y)

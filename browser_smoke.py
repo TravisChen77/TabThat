@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from imageio_ffmpeg import get_ffmpeg_exe
 from playwright.sync_api import sync_playwright
 
+from synth import generate_chords
+
 
 def check_editor(page, path):
     page.set_input_files('#file', path)
@@ -88,6 +90,115 @@ def check_editor(page, path):
     assert page.locator('.note').count() == 8
 
 
+def check_drafts(page):
+    # Start from the scale demo. Pending edits must survive every way out.
+    page.fill('#fret', '13')
+    for selector in ('#next', '#delete', '#add', '#new', '.note:last-of-type'):
+        page.locator(selector).last.click()
+        assert page.input_value('#fret') == '13'
+        assert 'Apply or cancel' in page.inner_text('#feedback')
+    page.click('#apply')
+    page.click('#next')
+    page.fill('#fret', '7')
+    assert page.evaluate('hasChanges() && pendingEdit')
+    dialogs = []
+
+    def accept(dialog):
+        dialogs.append(dialog.type)
+        dialog.accept()
+
+    page.on('dialog', accept)
+    page.reload()
+    # The same demo with a different capo must start clean.
+    page.set_input_files('#file', 'fixtures/scale.wav')
+    page.fill('#capo', '2')
+    page.click('#transcribe')
+    page.wait_for_selector('#results')
+    assert not page.evaluate('hasChanges()')
+    assert 'confirm' not in dialogs
+    page.click('#new')
+    page.click('[data-demo=scale]')
+    page.wait_for_selector('#results')
+    assert 'beforeunload' in dialogs and 'confirm' in dialogs, dialogs
+    assert page.input_value('#fret') == '7'
+    assert not page.is_checked('#verified')
+    page.click('#cancel')
+    page.click('#prev')
+    assert page.input_value('#fret') == '13'
+    page.click('#discard-draft')
+    assert not page.evaluate('hasChanges() || localStorage.getItem(draftKey)')
+    assert page.input_value('#fret') != '13'
+    # A pending insertion in a blind session has no selected prediction.
+    page.click('#new')
+    page.check('#blank')
+    page.set_input_files('#file', 'fixtures/scale.wav')
+    page.click('#transcribe')
+    page.wait_for_selector('#results')
+    page.click('#insert')
+    page.fill('#fret', '0')
+    page.fill('#start', '.5')
+    page.fill('#end', '1')
+    page.reload()
+    page.check('#blank')
+    page.set_input_files('#file', 'fixtures/scale.wav')
+    page.click('#transcribe')
+    page.wait_for_selector('#results')
+    assert page.inner_text('#selection') == 'New note'
+    assert float(page.input_value('#start')) == .5
+    assert page.locator('.note').count() == 0
+    page.click('#apply')
+    assert 'String 5, fret 19' in page.inner_text('#choices')
+    for string in (2, 3, 4, 5, 1):
+        page.click('#cycle')
+        assert page.input_value('#string') == str(string)
+    page.click('#add')
+    page.fill('#start', '.555')
+    page.click('#apply')
+    assert page.evaluate('notes[0].column === notes[1].column')
+    page.fill('#start', '.556')
+    page.click('#apply')
+    assert page.evaluate('notes[0].column !== notes[1].column')
+    page.click('#discard-draft')
+    assert page.locator('.note').count() == 0
+    page.remove_listener('dialog', accept)
+
+
+def check_alternatives(page, path):
+    generate_chords(path)
+    page.click('#new')
+    page.set_input_files('#file', path)
+    page.click('#transcribe')
+    page.wait_for_selector('#results')
+    high = page.locator('.note[title^="String 1, fret 0 "]').first
+    second = page.locator('.note[title^="String 2, fret 0 "]').first
+    high.click()
+    assert page.is_disabled('#cycle')
+    second.click()
+    page.click('#delete')
+    high.click()
+    assert 'String 2, fret 5' in page.inner_text('#choices')
+    page.click('#cycle')
+    assert page.input_value('#string') == '2' and page.input_value('#fret') == '5'
+    page.click('#undo')
+    page.click('#undo')
+    high.click()
+    assert page.is_disabled('#cycle')
+    # Changing time also releases the neighboring string. Applying the same
+    # values again must not insert another step in the undo history.
+    page.fill('#start', '.5')
+    page.click('#apply')
+    assert page.is_disabled('#cycle')
+    second.click()
+    page.fill('#end', '.5')
+    page.click('#apply')
+    page.click('#apply')
+    high.click()
+    assert 'String 2, fret 5' in page.inner_text('#choices')
+    page.click('#undo')
+    high.click()
+    assert page.is_disabled('#cycle')
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument('--port', type=int, default=8000)
@@ -105,6 +216,8 @@ def main():
                 if r.status >= 400 else None)
         page.goto(f'http://127.0.0.1:{port}/')
         check_editor(page, path)
+        check_drafts(page)
+        check_alternatives(page, Path(tmp) / 'chords.wav')
         browser.close()
         assert not errors, errors
         print('Editor smoke test passed.')

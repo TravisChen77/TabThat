@@ -12,7 +12,8 @@ from vision_bridge import analyze_video
 
 from imageio_ffmpeg import get_ffmpeg_exe
 from detect import detect
-from fingering import assign, STRUM_S
+from fingering import assign
+from timing import columns
 from hints import apply_hints
 
 FORMATS = {'.mp4': 'mov', '.mov': 'mov', '.mp3': 'mp3', '.wav': 'wav'}
@@ -107,6 +108,9 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
         used = sum(n['vision_used'] for n in notes)
         changed = sum(n.get('vision_changed', False) for n in notes)
         metadata['vision_summary'] += f' {used} played notes had hints. {changed} changed string vs audio alone.'
+        cuts = [n['audio_end'] - n['end'] for n in notes if n.get('audio_end', 0) > n['end']]
+        if cuts:
+            metadata['vision_summary'] += f' {len(cuts)} shorter sustains ({sum(cuts):.3f} s total).'
     dropped.extend(n for n in detected if 'reason' in n)
     return render(notes, sorted(dropped, key=lambda n: n['start'])) | metadata
 
@@ -114,23 +118,18 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
 def render(notes, dropped):
     # Anchor each strum to its first onset. Never chain adjacent short
     # intervals together or overwrite a repeated string.
-    columns = []
     ordered = sorted(notes, key=lambda n: (n['start'], n.get('pitch', 0)))
-    for note in ordered:
-        if (not columns or note['start'] - first > STRUM_S
-                or note['string'] in columns[-1]):
-            first = note['start']
-            columns.append({})
-        note['column'] = len(columns) - 1
-        columns[-1][note['string']] = note
     lines = [name + '|' for name in 'eBGDAE']
     highlights = []
-    for group in columns:
+    for index, group in enumerate(columns(ordered)):
         column = ['---'] * 6
-        for note in group.values():
+        for note in group:
+            note['column'] = index
             row = note['string'] - 1
             fret = str(note['fret'])
-            if note.get('confidence') is not None and note['confidence'] < .5:
+            if ((note.get('confidence') is not None and note['confidence'] < .5)
+                    or note.get('placement_conflict') or note.get('damped')
+                    or note.get('audio_end', 0) > note.get('end', 0)):
                 highlights.append([row, len(lines[row]), len(fret)])
             column[row] = fret.ljust(3, '-')
         for i, cell in enumerate(column):

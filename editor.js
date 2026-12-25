@@ -5,6 +5,7 @@ const audio = $('audio')
 const video = $('video')
 const tuning = [64, 59, 55, 50, 45, 40]
 const previewDuration = 1.5
+const strumMicroseconds = 55000  // timing.STRUM_US
 let clip, notes, current, buttons, stopAt, videoUrl, timingSource
 let synthContext, synthMaster, synthPlayback
 const synthBuffers = new Map()
@@ -29,12 +30,50 @@ function conflict(note, exclude) {
 function pitch(note) {
   return tuning[note.string - 1] + clip.capo + note.fret
 }
+// Mirror fingering.playable_shape. A barre cannot cross a lower sounding fret.
+function playableShape(frets) {
+  const held = [...new Set(frets.filter(f => f > 0))]
+  if (Math.max(...held) - Math.min(...held) > 7) return false
+  let fingers = 0
+  for (const fret of held) {
+    let barring = false
+    for (const f of frets) {
+      if (f === fret) {
+        if (!barring) fingers++
+        barring = true
+      } else if (f != null && f < fret) barring = false
+    }
+  }
+  return fingers <= 4
+}
 function alternatives(note) {
-  return (note.candidates || []).filter(p => p.string !== note.string &&
-    !conflict({...note, ...p}, note))
+  // Consider every position in a stable ring so repeated clicks reach each
+  // valid string, including ones freed since the prediction was generated.
+  const options = positions(note.pitch)
+  const i = options.findIndex(p => p.string === note.string)
+  const others = notes.filter(n => n !== note && note.start < n.end && n.start < note.end)
+  const busy = new Set(others.map(n => n.string))
+  const shapes = []
+  let live = []
+  for (const n of others) {
+    live = live.filter(old => old.end > n.start)
+    live.push(n)
+    const shape = Array(6).fill(null)
+    for (const old of live) shape[old.string - 1] = old.fret
+    shapes.push(shape)
+  }
+  return [...options.slice(i + 1), ...options.slice(0, i)].filter(p =>
+    !busy.has(p.string) && shapes.every(shape => {
+      const test = shape.slice()
+      test[p.string - 1] = p.fret
+      return playableShape(test)
+    }))
 }
 function time(value) { return Number(value.toFixed(4)) }
-function lowScore(note) { return note.confidence != null && note.confidence < .5 }
+function needsReview(note) {
+  return (note.confidence != null && note.confidence < .5) ||
+    note.placement_conflict || note.damped || note.audio_end > note.end
+}
 
 function resetVerification() {
   $('verified').checked = false
@@ -56,7 +95,7 @@ function fields(note) {
   $('cancel').hidden = Boolean(current)
   $('apply').textContent = current ? 'Apply' : 'Add note'
   $('cycle').hidden = $('delete').hidden = !current
-  const other = alternatives(note)
+  const other = current ? alternatives(note) : []
   $('cycle').disabled = !other.length
   $('choices').textContent = !current ? '' : other.length
     ? 'Alternatives · ' + other.map(p => 'String ' + p.string + ', fret ' + p.fret).join(' / ')
@@ -64,13 +103,14 @@ function fields(note) {
 }
 
 function select(note, listen = false) {
+  if (!canLeaveNote()) return
   current = note
   status('feedback')
   const index = notes.indexOf(note)
   $('prev').disabled = index <= 0
   $('next').disabled = index < 0 || index === notes.length - 1
   $('replay').disabled = $('add').disabled = !current
-  $('uncertain').disabled = !current || !notes.some(lowScore)
+  $('uncertain').disabled = !current || !notes.some(needsReview)
   $('edit').hidden = !current
   for (const [n, button] of buttons) {
     button.classList.toggle('selected', n === current)
@@ -87,7 +127,11 @@ function select(note, listen = false) {
     note.vision_changed ? 'Vision changed placement from string ' + note.audio_position.string +
       ', fret ' + note.audio_position.fret : '',
     note.vision_used ? note.vision_evidence : '',
-    note.detected_end > note.end ? 'String reused · original end ' + time(note.detected_end) + ' s' : '',
+    note.audio_end > note.end ? 'Vision shortened sustain by ' +
+      Math.round((note.audio_end - note.end) * 1000) + ' ms' : '',
+    note.detected_end > note.end ? (note.damped ? 'Finger released' : 'String reused') +
+      ' · original end ' + time(note.detected_end) + ' s' : '',
+    note.short_attack ? 'Short attack recovered' : '',
     note.recovered ? 'Possible additional chord tone' : ''
   ].filter(Boolean).join(' · ')
   const button = buttons.get(current)
@@ -106,7 +150,7 @@ function render(note) {
   const columns = []
   for (const n of notes) {
     let col = columns.at(-1)
-    if (!col || n.start - col.start > .055 || col[n.string]) {
+    if (!col || Math.round(n.start * 1e6) - Math.round(col.start * 1e6) > strumMicroseconds || col[n.string]) {
       col = {start: n.start}
       columns.push(col)
     }
@@ -115,7 +159,7 @@ function render(note) {
   }
   $('stats').textContent = [clip.sample_id, 'Standard tuning', 'Capo ' + clip.capo,
     notes.length+' notes', columns.filter(c=>Object.keys(c).length>2).length+' chords',
-    notes.filter(lowScore).length+' flagged'].filter(Boolean).join('  ·  ')
+    notes.filter(needsReview).length+' flagged'].filter(Boolean).join('  ·  ')
   drawScore(columns)
   $('undo').disabled = !undo.length
   select(note)
@@ -126,11 +170,12 @@ $('prev').onclick = () => select(notes[notes.indexOf(current) - 1], true)
 $('next').onclick = () => select(notes[notes.indexOf(current) + 1], true)
 $('uncertain').onclick = () => {
   const rest = notes.slice(notes.indexOf(current) + 1)
-  select(rest.find(lowScore) || notes.find(lowScore), true)
+  select(rest.find(needsReview) || notes.find(needsReview), true)
 }
 $('replay').onclick = () => listenTo(current)
 let beforeAdd
-function add(note) {
+function add(note, restoring = false) {
+  if (!canLeaveNote()) return
   if (current || !notes.includes(beforeAdd)) beforeAdd = current
   select(null)
   $('edit').hidden = false
@@ -139,6 +184,9 @@ function add(note) {
   fields(note)
   $('fret').focus()
   $('fret').select()
+  pendingEdit = true
+  resetVerification()
+  if (!restoring) saveDraft()
 }
 function positions(midi) {
   return tuning.map((base, i) => ({string: i + 1, fret: midi - base - clip.capo}))
@@ -167,31 +215,41 @@ $('insert').onclick = () => {
   if (start >= clip.duration_s) return status('feedback', 'Move the playhead before the end.', true)
   insert(start, Math.min(clip.duration_s, start + .25))
 }
-$('cancel').onclick = () => select(current || beforeAdd)
+$('cancel').onclick = () => {
+  pendingEdit = false
+  select(current || beforeAdd)
+  saveDraft()
+}
 $('edit').oninput = () => {
+  pendingEdit = true
   $('cancel').hidden = false
   $('cycle').disabled = true
   resetVerification()
+  saveDraft()
 }
 function change(replacement) {
+  pendingEdit = false
   undo.push({notes: [...notes], current: current || beforeAdd})
   const index = notes.indexOf(current)
   if (index === -1) notes.push(replacement)
   else if (replacement) notes[index] = replacement
   else notes.splice(index, 1)
   render(replacement || notes[index] || notes.at(-1))
+  saveDraft()
 }
 $('undo').onclick = () => {
+  if (!canLeaveNote()) return
   const previous = undo.pop()
   notes = previous.notes
   render(previous.current)
+  saveDraft()
 }
-$('delete').onclick = () => change(null)
+$('delete').onclick = () => { if (canLeaveNote()) change(null) }
 $('cycle').onclick = () => {
   const next = alternatives(current)[0]
-  const candidates = current.candidates.filter(p => p.string !== current.string)
-  candidates.push({string: current.string, fret: current.fret})
-  change({...current, ...next, candidates, vision_changed: false, vision_used: false})
+  if (!next) return
+  const {pitch, start, end, confidence} = current
+  change({...next, pitch, start, end, confidence})
 }
 $('edit').onsubmit = event => {
   event.preventDefault()
@@ -212,16 +270,15 @@ $('edit').onsubmit = event => {
   draft.pitch = pitch(draft)
   const samePitch = current && current.pitch === draft.pitch
   draft.confidence = samePitch ? current.confidence : null
-  draft.candidates = [{string: draft.string, fret: draft.fret}]
-  const options = samePitch ? current.candidates : positions(draft.pitch)
-  for (const option of options || []) {
-    if (draft.candidates.length < 3 && option.string !== draft.string) draft.candidates.push(option)
+  if (current && Object.keys(draft).every(key => current[key] === draft[key])) {
+    if (pendingEdit) $('cancel').click()
+    return
   }
   change(draft)
 }
 
 async function download(format) {
-  if (!$('edit').hidden && !$('cancel').hidden) {
+  if (pendingEdit) {
     return status('export-status', 'Apply or cancel the pending edit before exporting.', true)
   }
   if (format === 'json' && !$('export-id').reportValidity()) return
