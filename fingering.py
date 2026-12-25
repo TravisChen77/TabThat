@@ -32,7 +32,10 @@ def movement(string, fret, previous, active, hint, capo):
         # open strings. Even a bad prior can never change the sounding pitch.
         low, high, weight = hint
         distance = max(low - fret - capo, fret + capo - high, 0)
-        cost += weight * (1.5 if not fret else min(12, 1.5 * distance**2))
+        # Strong, continuous evidence can outweigh a large hand shift.
+        # Marginal observations retain the gentler Day 2 penalty.
+        limit = 4 + 8 * max(0, (weight - .7) / .3)
+        cost += weight * (1.5 if not fret else min(limit, 1.5 * distance**2))
     return cost
 
 
@@ -63,10 +66,19 @@ def assign(events, capo=0):
                 skip = (lost + 1, strength + note['confidence'], cost)
             keep((live, prev), skip, None)
             for string, fret in options:
-                if live[string-1]:
+                ringing = live[string-1]
+                if ringing and (ringing[2] > note['start'] or note.get('recovered')):
                     continue
-                delta = movement(string, fret, prev, active, note.get('hand_range'), capo)
-                updated = live[:string-1] + ((release, fret),) + live[string:]
+                # After 250 ms the string is reusable, but discarding a long
+                # detected sustain should cost more than a small hand shift.
+                held = active
+                penalty = 0
+                if ringing:
+                    held = active.copy()
+                    held.remove(ringing[1])
+                    penalty = min(30, 75 * (ringing[0] - note['start']))
+                delta = penalty + movement(string, fret, prev, held, note.get('hand_range'), capo)
+                updated = live[:string-1] + ((note['end'], fret, release),) + live[string:]
                 keep((updated, (string, fret)), (lost, strength, cost + delta), (string, fret))
         states = dict(sorted(following.items(), key=lambda x: x[1][0])[:96])
 
@@ -80,6 +92,8 @@ def assign(events, capo=0):
             # until its detected end or the next attack on that string.
             string, fret = choice
             end = min(note['end'], next_onset.get(string, note['end']))
+            if end < note['end']:
+                note = dict(note, detected_end=note['end'])
             next_onset[string] = note['start']
             played.append(dict(note, string=string, fret=fret, end=end,
                                vision_used=bool(note.get('hand_range'))))

@@ -266,6 +266,7 @@ function select(note, listen = false) {
   $('selection').textContent = [
     'Note ' + (index + 1) + ' of ' + notes.length, 'MIDI ' + note.pitch, score,
     note.vision_used ? 'Vision hint used' : '',
+    note.detected_end > note.end ? 'String reused · original end ' + time(note.detected_end) + ' s' : '',
     note.recovered ? 'Possible additional chord tone' : ''
   ].filter(Boolean).join(' · ')
   const button = buttons.get(current)

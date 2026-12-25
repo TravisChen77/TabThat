@@ -65,3 +65,15 @@ class FingeringTests(unittest.TestCase):
         self.assertEqual((notes[0]['string'], notes[0]['fret']), (3, 9))
         self.assertTrue(notes[0]['vision_used'])
         self.assertIn({'string': 1, 'fret': 0}, notes[0]['candidates'])
+
+    def test_long_sustain_survives_when_another_string_is_available(self):
+        for p, q in [(46, 45), (52, 54), (64, 65), (60, 62)]:
+            notes, dropped = assign([note(p), note(q, .3)])
+            self.assertFalse(dropped)
+            self.assertEqual(notes[0]['end'], 1)
+            self.assertNotEqual(notes[0]['string'], notes[1]['string'])
+
+    def test_optional_voice_cannot_cut_a_long_sustain(self):
+        notes, dropped = assign([note(40), dict(note(42, .3), recovered=True, confidence=.3)])
+        self.assertEqual(notes[0]['end'], 1)
+        self.assertEqual(dropped[0]['pitch'], 42)

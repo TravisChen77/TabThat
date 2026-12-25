@@ -55,13 +55,23 @@ def apply_hints(notes, path, checksum, duration):
                       key=lambda i: abs(times[i]-t), default=None)
         if nearest is None or abs(times[nearest] - t) > STRUM_S or not ranges[nearest]:
             continue
-        window = ranges[bisect_left(times, t-.075):bisect_left(times, t+.09)]
-        valid = [row for row in window if row]
-        if len(valid) < 2 or len(valid) * 2 < len(window):
+        # Only the uninterrupted run around the onset can support a hint.
+        # Missing frames must not join two unrelated hand positions.
+        left = right = nearest
+        while (left > 0 and times[left-1] >= t-.075 and ranges[left-1]
+               and times[left] - times[left-1] <= STRUM_S):
+            left -= 1
+        while (right+1 < len(times) and times[right+1] <= t+.09 and ranges[right+1]
+               and times[right+1] - times[right] <= STRUM_S):
+            right += 1
+        valid = ranges[left:right+1]
+        window_size = bisect_left(times, t+.09) - bisect_left(times, t-.075)
+        if len(valid) < 2 or 2 * len(valid) < window_size:
             continue
         if max(r[0] for r in valid) - min(r[0] for r in valid) > 2:
             continue
-        n['hand_range'] = tuple(map(median, zip(*valid)))
+        low, high, weight = map(median, zip(*valid))
+        n['hand_range'] = (low, high, weight if len(valid) >= 3 else min(weight, .65))
         count += 1
     label = 'Vision' if identified else 'Vision (legacy file, identity unchecked)'
     return f'{label} provided a hand-position hint at {count} of {len(notes)} onsets.'
