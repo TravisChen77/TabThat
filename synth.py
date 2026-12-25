@@ -67,3 +67,32 @@ def generate_bright_chords(path):
 if __name__ == '__main__':
     for name, pitches in CASES.items():
         generate(Path('fixtures') / f'{name}.wav', pitches)
+
+
+# Include real octave pairs, octave-free voicings and two-note fifths
+# whose shared overtones can trigger a spurious lower note.
+TEXTURE_CHORDS = [
+    (52, 59), (57, 64), (55, 62), (50, 57), (48, 55, 64),
+    (45, 52, 57, 61, 64), (43, 50, 55, 59, 62), (47, 54, 59, 63, 66),
+    (54, 57, 62, 66), (41, 48, 53, 57, 60, 65), (52, 56, 59, 64),
+    (55, 59, 62, 67), (52, 55, 59), (54, 57, 61), (57, 60, 64),
+    (47, 54, 57, 62), (45, 52, 57, 60, 64), (60, 64, 67),
+]
+TEXTURE = [(.3 + i*.74 + j*.007, p) for i, chord in enumerate(TEXTURE_CHORDS)
+           for j, p in enumerate(chord[::1 if i % 2 == 0 else -1])]
+
+
+def generate_texture(path, *, seed=291):
+    """A deterministic mix of downstrokes and upstrokes at roughly 81 BPM."""
+    rng = np.random.default_rng(seed)
+    samples = rng.normal(0, .002, round((TEXTURE[-1][0]+.8)*RATE))
+    for onset, pitch in TEXTURE:
+        first = round(onset * RATE)
+        t = np.arange(round(rng.uniform(.32, .57)*RATE)) / RATE
+        freq = 440 * 2**((pitch-69)/12) * rng.uniform(.998, 1.002)
+        phase = 2*np.pi*freq*t
+        tone = sum(a*np.sin(k*phase + rng.uniform(0, 2*np.pi))*np.exp(-k*t)
+                   for k, a in enumerate([1., .57, .26, .18, .09, .04], 1))
+        tone *= np.minimum(t/.002, 1) * np.minimum((t[-1]-t)/.014, 1)
+        samples[first:first+len(t)] += tone*np.exp(-3*t)*rng.uniform(.5, 1)
+    write(path, RATE, (27000*samples/np.max(abs(samples))).astype('int16'))
