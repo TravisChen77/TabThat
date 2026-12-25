@@ -4,109 +4,161 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>TabThat · Guitar tab editor</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/editor.css">
-  <script src="/editor.js?v=tab-playback-2" defer></script>
+  <script src="/editor.js" defer></script>
+  <script src="/transport.js" defer></script>
+  <script src="/score.js" defer></script>
+  <script src="/intake.js" defer></script>
 </head>
 <body>
-<main>
-  <h1>TabThat</h1>
-  <form id="upload">
-    <p>Choose a solo guitar recording up to two minutes long. MP4, MOV, WAV or MP3.</p>
-    <div class="row">
-      <label>Recording<input required id="file" type="file" name="file" accept=".mp4,.mov,.wav,.mp3"></label>
-      <label>Capo<input id="capo" type="number" name="capo" min="0" max="19" placeholder="Auto or 0"></label>
-      <label>Sample ID<input id="sample" name="sample_id" pattern="TT-[0-9]{4}" placeholder="TT-0001" title="TT followed by a hyphen and four digits, or leave blank"></label>
-      <button class="primary" id="transcribe">Transcribe</button>
-    </div>
-    <details>
-      <summary>Optional vision hints</summary>
-      <label><input type="checkbox" name="saved_hints" id="saved-hints"> Use saved analysis from <code>out/vision</code> for this manifest clip</label>
-      <label>Or attach TabThat Vision JSONL for this recording<input id="vision" type="file" name="vision" accept=".jsonl"></label>
-      <p>In the vision environment, run <code>python vision_web.py</code>, calibrate the same clip and download the JSONL. Skip this if the neck is hard to see.</p>
-    </details>
-  </form>
-  <p role="status" id="message"></p>
-
-  <section id="results" hidden>
-    <h2 id="title"></h2>
-    <p id="stats"></p>
-    <p id="evidence"></p>
-    <p id="recording-label">Original recording</p>
-    <audio id="audio" controls preload="auto" aria-labelledby="recording-label"></audio>
-    <details id="watch" hidden>
-      <summary>Watch the fretting hand during playback</summary>
-      <video id="video" muted playsinline preload="metadata"></video>
-    </details>
-    <p>Select a fret to play a note. <mark>Yellow</mark> marks model scores below 0.5. Frets are relative to the capo.</p>
-    <div id="tab" aria-label="Editable guitar tab" role="group"></div>
-    <div id="tools" class="row">
-      <button type="button" id="play-tab" class="primary" disabled>Play tab (Synth)</button>
-      <div id="playback-mode" role="group" aria-label="Playback mode">
-        <label><input type="radio" name="playback-mode" id="synth" checked> Synth</label>
-        <label><input type="radio" name="playback-mode"> Original</label>
-      </div>
-      <button id="prev" title="Left arrow">← Previous</button>
-      <button id="replay" title="Space">Replay</button>
-      <button id="next" title="Right arrow">Next →</button>
-      <button id="uncertain">Next low score</button>
-      <button id="add">Add to chord</button>
-      <button id="insert">Add at playhead</button>
-      <button id="undo">Undo</button>
-    </div>
-
-    <form id="edit">
-      <strong id="selection"></strong>
-      <div class="row">
-        <label>String<select id="string">
-          <option value="1">1 · high E</option>
-          <option value="2">2 · B</option>
-          <option value="3">3 · G</option>
-          <option value="4">4 · D</option>
-          <option value="5">5 · A</option>
-          <option value="6">6 · low E</option>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-6 6 6-6 6 6M4 15v5h16v-5"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v13m-6-6 6 6 6-6M4 16v5h16v-5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l13-8Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+  <symbol id="i-loop" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M21 6H7a4 4 0 0 0-4 4v1m4 11-4-4 4-4m-4 4h14a4 4 0 0 0 4-4v-1"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="m8 4-5 5 5 5M3 9h11a6 6 0 0 1 0 12h-3"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-4v12l-6-4"/></symbol>
+</svg>
+<header><div class="shell nav">
+  <div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#bded65"/><path d="M7 11h22M7 18h22M7 25h22" stroke="#152138" stroke-width="2"/><g fill="#152138"><circle cx="24" cy="11" r="4"/><circle cx="18" cy="18" r="4"/><circle cx="12" cy="25" r="4"/></g></svg>TabThat</div>
+  <div class="row">
+    <button id="shortcuts">Shortcuts</button>
+    <button id="new" hidden><svg><use href="#i-upload"/></svg>New recording</button>
+    <button id="export" class="lime" hidden><svg><use href="#i-down"/></svg>Export</button>
+  </div>
+</div></header>
+<main class="shell">
+  <div id="intake">
+    <div class="row between"><h1>Turn a recording into tab</h1><button id="back" hidden>Back to editor</button></div>
+    <p>Start with a solo guitar track. Play along, check the fingering and edit your tab.</p>
+    <form id="upload" class="panel">
+      <label id="drop">
+        <input id="file" type="file" name="file" accept=".mp4,.mov,.wav,.mp3" aria-label="Choose a recording">
+        <svg aria-hidden="true"><use href="#i-upload"/></svg>
+        <strong id="filename">Drop your recording here or <span>browse files</span></strong>
+        <small>MP4, MOV, MP3 or WAV · Up to 2 minutes</small>
+      </label>
+      <div class="row settings">
+        <label>Capo<input id="capo" type="number" name="capo" min="0" max="19" placeholder="Auto or 0"></label>
+        <label>Sample ID <small>optional</small><input id="sample" name="sample_id" pattern="TT-[0-9]{4}" placeholder="TT-0001"></label>
+        <label>Fingering guidance<select id="guidance">
+          <option value="auto">Auto · saved hints if available</option>
+          <option value="manual">Calibrate video</option>
+          <option value="audio">Audio only</option>
+          <option value="attach">Attach vision file</option>
         </select></label>
-        <label>Fret<input required id="fret" type="number" min="0" max="19"></label>
-        <label>Start (s)<input required id="start" type="number" min="0" step="any"></label>
-        <label>End (s)<input required id="end" type="number" min="0" step="any"></label>
-        <button id="apply" class="primary">Apply</button>
-        <button type="button" id="cancel" hidden>Cancel</button>
       </div>
-      <div class="row">
-        <button type="button" id="cycle">Cycle fingering</button>
-        <button type="button" id="delete">Delete note</button>
-        <span id="choices"></span>
+      <label id="attach" hidden>Vision JSONL for this recording<input id="vision" type="file" name="vision" accept=".jsonl"></label>
+      <section id="calibration" hidden>
+        <h3>Mark two visible fret wires</h3>
+        <p id="cal-info"></p>
+        <video id="preview" muted playsinline preload="auto" hidden></video>
+        <canvas id="frame" hidden></canvas>
+        <input type="range" id="frame-time" aria-label="Calibration frame time" min="0" max="1" step="0.01" value="0">
+        <div class="row">
+          <label>First wire<input type="number" id="first" value="3" min="0" max="18"></label>
+          <label>Last wire<input type="number" id="last" value="12" min="1" max="19"></label>
+          <button type="button" id="clear">Clear points</button>
+        </div>
+        <small>The nut is wire 0. Count from the nut even with a capo. Use the slider to find a clear view.</small>
+      </section>
+      <div class="row between"><label class="inline"><input type="checkbox" id="blank"> Start with a blank tab for timing a manual session</label>
+        <button class="primary" id="transcribe">Transcribe</button>
       </div>
+      <p role="status" id="message"></p>
     </form>
-    <p role="status" id="feedback"></p>
-    <details id="review" hidden>
-      <summary>Review dropped detections</summary>
+    <div class="row samples"><span>Try a sample</span><button data-demo="riff">Guitar riff</button><button data-demo="scale">Scale</button></div>
+    <section id="queue" hidden><h2>Review set</h2><p>Choose a local recording to load it for review.</p><div id="clips"></div></section>
+  </div>
+  <section id="results" hidden>
+    <div class="row between track">
+      <div><h1 id="title"></h1><div id="stats"></div></div>
       <div class="row">
-        <select id="dropped" aria-label="Dropped detection"></select>
-        <button id="hear">Listen</button>
-        <button id="restore">Edit as new note</button>
+        <button id="timer" title="Start or pause review timer">Time review</button>
+        <button id="show-video" aria-pressed="true" hidden><svg><use href="#i-video"/></svg>Video</button>
       </div>
-    </details>
-    <details>
-      <summary>Keyboard shortcuts</summary>
-      <p>Use ← and → to step through notes. Space replays the selection while the tab has focus. Press Enter in a field to apply changes.</p>
-    </details>
-
-    <section id="exports">
-      <h2>Export</h2>
-      <div class="row">
-        <button data-download="txt">Tab (.txt)</button>
-        <button data-download="mid">MIDI (.mid)</button>
-        <label>Sample ID for JSON<input id="export-id" required pattern="TT-[0-9]{4}" placeholder="TT-0001" title="Use TT- followed by four digits"></label>
-        <button data-download="json">Draft JSON</button>
+    </div>
+    <section id="transport" class="panel row" aria-label="Playback">
+      <button id="play" class="primary" aria-label="Play"><svg><use href="#i-play"/></svg></button>
+      <button id="repeat" aria-label="Repeat recording" aria-pressed="false" title="Repeat recording"><svg><use href="#i-loop"/></svg></button>
+      <span id="elapsed">0:00</span><input type="range" id="seek" aria-label="Playback position" min="0" step=".005" value="0">
+      <span id="length"></span>
+      <select id="speed" aria-label="Playback speed"><option value=".5">0.5×</option><option value=".75">0.75×</option><option value="1" selected>1×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option></select>
+      <div id="playback-mode" role="group" aria-label="Playback mode">
+        <label><input type="radio" name="playback-mode" id="original" checked><span>Original</span></label>
+        <label><input type="radio" name="playback-mode" id="synth"><span>Synth</span></label>
       </div>
-      <label><input type="checkbox" id="verified"> I checked every note, timing and fingering against the recording. Export JSON as verified.</label>
-      <p id="export-status" role="status"></p>
-      <details>
-        <summary>Original model predictions and dropped notes</summary>
-        <pre id="json"></pre>
-      </details>
+      <audio id="audio" preload="auto"></audio>
     </section>
+    <div id="studio">
+      <div class="panel sheet">
+        <div class="row between sheet-head">
+          <h2>Guitar tab</h2><div class="row"><button id="uncertain">Next low score</button><button id="follow" aria-pressed="true">Follow</button></div>
+        </div>
+        <div id="tab" aria-label="Editable guitar tab" role="group"></div>
+        <div class="row tools">
+          <button id="prev" aria-label="Previous note">←</button>
+          <button id="replay">Replay note</button>
+          <button id="next" aria-label="Next note">→</button>
+          <button id="add">+ Chord note</button><button id="insert">+ At playhead</button>
+          <button id="undo"><svg><use href="#i-undo"/></svg>Undo</button>
+        </div>
+      </div>
+      <aside>
+        <div id="watch" hidden>
+          <video id="video" muted playsinline preload="auto" aria-label="Original video"></video>
+          <button id="video-play" aria-label="Play or pause video"></button>
+          <span id="video-time"></span>
+        </div>
+        <section class="panel inspector">
+          <form id="edit">
+            <h2 id="selection"></h2><small id="note-detail"></small>
+            <div class="row edit-fields">
+              <label>String<select id="string">
+                <option value="1">1 · high E</option><option value="2">2 · B</option>
+                <option value="3">3 · G</option><option value="4">4 · D</option>
+                <option value="5">5 · A</option><option value="6">6 · low E</option>
+              </select></label>
+              <label>Fret<input required id="fret" type="number" min="0" max="19"></label>
+              <label>Start (s)<input required id="start" type="number" min="0" step="any"></label>
+              <label>End (s)<input required id="end" type="number" min="0" step="any"></label>
+            </div>
+            <div class="row">
+              <button type="button" id="cycle">Cycle fingering</button>
+              <button type="button" id="delete">Delete</button>
+              <button type="button" id="cancel" hidden>Cancel</button>
+              <button id="apply" class="primary">Apply</button>
+            </div>
+            <p id="choices"></p>
+          </form>
+          <p role="status" id="feedback"></p>
+          <details id="review" hidden>
+            <summary>Review dropped detections</summary>
+            <select id="dropped" aria-label="Dropped detection"></select>
+            <div class="row"><button id="hear">Listen</button><button id="restore">Edit as new note</button></div>
+          </details>
+        </section>
+      </aside>
+    </div>
+    <div class="row between foot"><span id="evidence"></span><span><mark>Amber</mark> · Model score below 0.5</span></div>
+    <details><summary>Original predictions</summary><pre id="json"></pre></details>
   </section>
 </main>
+<dialog id="exports">
+  <div class="row between"><h2>Export tab</h2><button data-close aria-label="Close">✕</button></div>
+  <div class="row"><button data-download="txt">Tab (.txt)</button><button data-download="mid">MIDI (.mid)</button></div>
+  <label>Sample ID for annotations<input id="export-id" required pattern="TT-[0-9]{4}" placeholder="TT-0001"></label>
+  <label class="inline"><input type="checkbox" id="verified"> I checked every note, timing and fingering against the recording.</label>
+  <button class="primary" data-download="json">Draft JSON</button>
+  <p id="export-status" role="status"></p>
+</dialog>
+<dialog id="help">
+  <div class="row between"><h2>Shortcuts</h2><button data-close aria-label="Close">✕</button></div>
+  <p><kbd>Space</kbd> Play or pause</p><p><kbd>←</kbd> <kbd>→</kbd> Select and preview notes</p>
+  <p><kbd>Enter</kbd> Apply changes inside the editor</p>
+  <p>Click the staff to seek. Select a fret to hear it. Switch between the original recording and synthesized tab at any time.</p>
+</dialog>
 </body>
 </html>
