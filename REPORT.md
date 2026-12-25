@@ -1,4 +1,8 @@
-# TabThat Day 2 results
+# TabThat results
+
+The [Day 3 report](DAY3.md) covers synchronized video and tab playback, the sustain and visibility fixes, chord tests, detector comparison, runtime and outstanding human review. The remaining sections document the Day 2 baseline.
+
+## Day 2 results
 
 The editor now supports correction, capo-relative tabs, and optional hand-position guidance. **Real accuracy and correction speed remain unmeasured.** All 25 sources matched the manifest checksums. No verified note annotations were available. No clips were used for training or assigned to dataset splits.
 

@@ -18,6 +18,23 @@ Each manifest row needs a unique `Sample ID` such as `TT-0001`, a basename in `O
 
 Each run replaces the selected `TT-####.json` predictions and report. Keep the output separate from the originals and verified references. Draft JSON includes timing, per-note candidates and confidence, source identity, and `"verified": false`. Keep these files local. The Markdown report uses sample IDs and aggregate counts per clip.
 
+## Time the Day 3 review set
+
+Start the [local review set](README.md#optional-local-review-set). The five choices exercise different problems.
+
+| Clip | What to check |
+| --- | --- |
+| TT-0018 | Large disagreement between detectors, especially on electric chords |
+| TT-0006 | Overlapping voices and the shortened bass note near 1.85 s |
+| TT-0002 | Partial hand visibility and unreliable fret evidence |
+| TT-0014 | Chord voicings with a capo at fret 7 |
+| TT-0022 | Single-note playing with saved hand-position hints |
+
+1. For each clip, have one reviewer choose **Start with a blank tab** before transcribing. This hides predictions and starts the timer when the empty score appears. Seek in the recording and add notes at the playhead. Use the same playback tools and review standard for both approaches.
+2. Have the other reviewer transcribe normally and click **Time review** as soon as the draft appears. Check the entire recording, including missed voices and any unflagged errors. Swap roles on successive clips so neither reviewer sees a draft before their own by-ear attempt.
+3. Pause the timer when the tab is checked. Record the clip, reviewer, method and elapsed time locally before leaving the page. The timer measures hands-on time and resets with a new transcription. Record any extra calibration and processing time separately. Keep the two exports in different folders.
+4. Resolve disagreements by listening and watching together. Save a verified reference only after that check. Report each pair of times and compare totals at comparable quality. Treat this small sample as preliminary.
+
 ## Score a reviewed clip
 
 1. In the editor, transcribe the same recording with its exact sample ID and capo. Review the entire clip including missed notes, extra notes, onset times and string assignments.
