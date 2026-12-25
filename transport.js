@@ -144,12 +144,36 @@ function syncVideo(force=false) {
     }
   })
 }
+$('tracking').onclick = () => {
+  const on = $('tracking').getAttribute('aria-pressed') !== 'true'
+  $('tracking').setAttribute('aria-pressed', on)
+  $('tracking-label').hidden = !on
+  if (on) showVideo(true)
+  showTracking(audio.currentTime)
+}
+
+function showTracking(t) {
+  const label = $('tracking-label')
+  if (label.hidden) return
+  const frame = clip.tip_trace.findLast(([time]) => time <= t)
+  const tips = frame && t - frame[0] <= .06
+    ? Object.entries(frame[1]).map(([finger,fret]) => finger[0].toUpperCase()+' '+Math.round(fret))
+    : []
+  const active = notes.filter(n => n.start <= t && t < n.end)
+  const tabFrets = active.map(n => 'S'+n.string+' fret '+n.fret)
+  const position = active.find(n => n.position)?.position
+  const state = position?.shift ? ' · Shift '+position.shift : position?.held ? ' · Bridged gap' : ''
+  label.textContent = 'Finger estimates  ' + (tips.join('   ') || 'unavailable') +
+    '\nTab  ' + (tabFrets.join(' / ') || '—') + state
+}
+
 function updateProgress() {
   const t = audio.currentTime
   $('elapsed').textContent = clock(t)
   $('video-time').textContent = clock(t)+'.'+Math.floor((t%1)*10)
   $('seek').value = t
   $('seek').style.setProperty('--pct', (100*t/clip.duration_s)+'%')
+  showTracking(t)
   moveHead(t)
 }
 function tick() {

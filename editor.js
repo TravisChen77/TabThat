@@ -133,6 +133,8 @@ function select(note, listen = false) {
     ' · Selected ' + (index+1) + ' of ' + notes.length
   $('note-detail').textContent = [score,
     note.vision_used ? 'Vision hint used' : '',
+    note.position?.shift ? 'Position shift '+note.position.shift : '',
+    note.position?.held ? 'Position estimated across tracking gap' : '',
     note.detected_end > note.end ? 'String reused · original end ' + time(note.detected_end) + ' s' : '',
     note.recovered ? 'Possible additional chord tone' : ''
   ].filter(Boolean).join(' · ')
@@ -265,7 +267,7 @@ $('cycle').onclick = () => {
   const candidates = current.candidates.filter(p => p.string !== current.string)
   candidates.push({string: current.string, fret: current.fret})
   const {technique_source, technique_evidence, ...note} = current
-  change({...note, ...next, candidates, vision_used: false,
+  change({...note, ...next, candidates, position: undefined, vision_used: false,
     technique_source: note.technique ? 'manual' : undefined})
 }
 $('edit').onsubmit = event => {
@@ -304,6 +306,7 @@ $('edit').onsubmit = event => {
   const samePitch = current && current.pitch === draft.pitch
   draft.confidence = samePitch ? current.confidence : null
   if (samePitch && current.start === draft.start && current.string === draft.string) {
+    draft.position = current.position
     draft.vision_used = current.vision_used
     draft.recovered = current.recovered
     if (current.end === draft.end) draft.detected_end = current.detected_end

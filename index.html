@@ -79,6 +79,7 @@
       <div><h1 id="title"></h1><div id="stats"></div></div>
       <div class="row">
         <button id="timer" title="Start or pause review timer">Time review</button>
+        <button id="tracking" aria-pressed="false" hidden>Show tracking</button>
         <button id="show-video" aria-pressed="true" hidden><svg><use href="#i-video"/></svg>Video</button>
       </div>
     </div>
@@ -132,6 +133,7 @@
         <div id="watch" hidden>
           <video id="video" muted playsinline preload="auto" aria-label="Original video"></video>
           <button id="video-play" aria-label="Play or pause video"></button>
+          <div id="tracking-label" hidden></div>
           <span id="video-time"></span>
         </div>
         <section class="panel inspector">

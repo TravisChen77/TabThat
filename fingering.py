@@ -14,14 +14,14 @@ def choices(pitch, capo):
             if capo <= pitch - p <= MAX_FRET]
 
 
-def movement(string, fret, previous, active, hint, capo):
+def movement(string, fret, previous, active, hint, capo, position=None):
     # Open strings may ring through changes of hand position.
     cost = .05 * fret
     if previous:
         last_string, last_fret = previous
         cost += .2 * abs(string - last_string)
         if fret and last_fret:
-            cost += abs(fret - last_fret)
+            cost += abs(fret - last_fret) * (.25 if position and position.get("shift") else 1)
         elif last_fret or fret:
             cost += 2.0  # A string change via an open note needs no long slide.
     if fret:
@@ -45,6 +45,14 @@ def movement(string, fret, previous, active, hint, capo):
             cost += weight * (5 if nearby and low >= capo+2.5 else 1.5)
         else:
             cost += weight * min(limit, 1.5 * distance**2)
+    if position:
+        # Favor a visible landing without forcing a particular pitch or string.
+        if fret:
+            cost += min(6, max(0, abs(fret+capo-position['center'])-2.5)) * (0.4 if position['held'] else 1.25)
+            for physical, observed in position['contacts']:
+                if physical == fret+capo and observed in (None, string):
+                    cost -= 6 if observed else 3
+                    break
     return cost
 
 
@@ -86,7 +94,7 @@ def assign(events, capo=0):
                     held = active.copy()
                     held.remove(ringing[1])
                     penalty = min(30, 75 * (ringing[0] - note['start']))
-                delta = penalty + movement(string, fret, prev, held, note.get('hand_range'), capo)
+                delta = penalty + movement(string, fret, prev, held, note.get('hand_range'), capo, note.get('position'))
                 updated = live[:string-1] + ((note['end'], fret, release),) + live[string:]
                 keep((updated, (string, fret)), (lost, strength, cost + delta), (string, fret))
         states = dict(sorted(following.items(), key=lambda x: x[1][0])[:96])
@@ -135,6 +143,6 @@ def add_alternatives(played, capo):
         choice = (n['string'], n['fret'])
         hint = n.pop('hand_range', None)
         ranked = sorted(choices(n['pitch'], capo), key=lambda pos: (
-            pos != choice, movement(*pos, prior, active, hint, capo)))
+            pos != choice, movement(*pos, prior, active, hint, capo, n.get('position'))))
         n['candidates'] = [dict(string=s, fret=f) for s, f in ranked if s not in busy][:3]
         prior = choice

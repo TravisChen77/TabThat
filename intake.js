@@ -161,6 +161,9 @@ $('upload').onsubmit = async e => {
     const response = await check(await fetch('/transcribe',{method:'POST',body:form}))
     const {audio_url, ...data} = await response.json()
     clip = data
+    $('tracking').hidden = blank || !clip.tip_trace?.length
+    $('tracking').setAttribute('aria-pressed', 'false')
+    $('tracking-label').hidden = true
     notes = blank ? [] : data.notes.map(n=>({...n}))
     beforeAdd = null
     $('review').hidden = blank || !clip.dropped.length

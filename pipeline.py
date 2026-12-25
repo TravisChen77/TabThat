@@ -70,10 +70,13 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
             from vision_bridge import analyze_video
             vision_path, warning = analyze_video(source, calibration, workspace=Path(folder))
             checksum = checksum or file_checksum(source)
-        observations = []
+        observations, trace = [], []
         try:
             metadata['vision_summary'] = warning or apply_hints(
-                usable, vision_path, checksum, duration, observations=observations)
+                usable, vision_path, checksum, duration, observations=observations,
+                trace=trace if include_audio else None)
+            if trace:
+                metadata['tip_trace'] = trace
         except ValueError:
             if not calibration:
                 raise

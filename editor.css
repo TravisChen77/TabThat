@@ -193,3 +193,8 @@ kbd {padding:2px 5px; background:#edf1f6; border-radius:4px; color:var(--navy)}
   #paper .note:is(.selected,.low,.sounding) {color:black; fill:black; stroke:black}
   #paper .note.selected .notehead {filter:none}
 }
+#tracking-label {
+  position:absolute; left:.55rem; top:.55rem; right:.55rem; width:fit-content;
+  padding:.35rem .55rem; border-radius:6px; color:white; background:#101623e8;
+  font:600 .77rem/1.55 ui-monospace,monospace; white-space:pre-wrap; pointer-events:none
+}
