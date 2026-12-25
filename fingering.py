@@ -9,6 +9,8 @@ TUNING = (64, 59, 55, 50, 45, 40)
 # Conservative upper bound for ordinary simultaneous fretted positions.
 MAX_CHORD_SPAN = 7
 MAX_FRET = 19
+# Natural harmonic touch fret -> semitones above the capoed open string.
+HARMONIC_INTERVALS = {5: 24, 7: 19, 12: 12}
 
 
 class Held(NamedTuple):
@@ -90,7 +92,7 @@ def contact_weight(note, string, fret, capo):
                 if s == string and f == fret + capo), default=0.)
 
 
-def movement(string, fret, previous, active, hint, capo, contacts=(), continuity=1):
+def movement(string, fret, previous, active, hint, capo, contacts=(), continuity=1, position=None):
     # Open strings may ring through changes of hand position.
     cost = .05 * fret
     if previous:
@@ -102,6 +104,8 @@ def movement(string, fret, previous, active, hint, capo, contacts=(), continuity
             if hint and all(hint[0] <= f + capo <= hint[1] for f in (last_fret, fret)):
                 # Different fingers can move within one stationary hand shape.
                 travel *= 1 - .75 * hint[2]
+            if position and position.get('shift'):
+                travel *= .25
             cost += travel
         elif last_fret or fret:
             cost += 2.0  # A string change via an open note needs no long slide.
@@ -123,6 +127,13 @@ def movement(string, fret, previous, active, hint, capo, contacts=(), continuity
             cost += weight * min(5, 1.5 * distance)
             if distance == 0:
                 cost -= weight
+        elif low >= capo + 2.5 and any(low-.5 <= capo+TUNING[string-1]-base <= high+.5
+                                      for base in TUNING[string:]):
+            # Keep open drones possible while favoring a visible fretted unison.
+            cost += weight * 1.5
+    if position and fret and not exact:
+        distance = max(0, abs(fret+capo-position['center']) - 2.5)
+        cost += min(6, distance) * (.4 if position['held'] else 1.25)
     if exact:
         cost -= 4 * exact
     else:
@@ -145,12 +156,21 @@ def assign(events, capo=0):
 
 def _assign(events, capo):
     # Contacts elsewhere in the chord provide no evidence for this pitch.
-    events = [dict(n, contacts=[(s, f, w) for s, f, w in n.get('contacts', ())
-                               if any(pos == f - capo > 0 and s in (None, string)
-                                      for string, pos in choices(n['pitch'], capo))])
-              for n in events]
+    def relevant_contacts(n):
+        # A clustered tip and direct tracking can describe the same finger.
+        # Count that observation once. A cluster alone cannot justify damping.
+        contacts = {(s, f): w for s, f, w in n.get('contacts', ())}
+        position = n.get('position')
+        if position and not position['held']:
+            for f, s in position['contacts']:
+                contacts.setdefault((s, f), .75 if s else .6)
+        options = choices(n['pitch'], capo)
+        return [(s, f, w) for (s, f), w in contacts.items()
+                if any(pos == f - capo > 0 and s in (None, string) for string, pos in options)]
+
+    events = [dict(n, contacts=relevant_contacts(n)) for n in events]
     baseline, dropped = _solve(events, capo, False)
-    if not any(n.get('hand_range') or n.get('contacts') for n in baseline):
+    if not any(n.get('hand_range') or n.get('contacts') or n.get('position') for n in baseline):
         return baseline, dropped
     # Keep the audio pass's exact events and original durations. A bounded
     # search can lose feasible paths, so fall back if any event is lost.
@@ -252,7 +272,8 @@ def _solve(events, capo, guided):
                 delta = movement(string, fret, prev[:2] if prev else None, active,
                                  note.get('hand_range') if guided else None, capo,
                                  note.get('contacts', ()) if guided else (),
-                                 continuity * (.25 if contact else 1))
+                                 continuity * (.25 if contact else 1),
+                                 position=note.get('position') if guided else None)
                 updated[slot] = Held(note['end'], fret, t, note['_index'])
                 used = (0 if repeated else mask) | (1 << slot)
                 previous = Previous(string, fret, note['end'], first, used)
@@ -280,7 +301,7 @@ def _solve(events, capo, guided):
                 damped.add(i+1)
             next_onset[string] = note['start']
             played.append(dict(note, string=string, fret=fret, end=end,
-                               vision_used=guided and bool(note.get('hand_range') or note.get('contacts'))))
+                               vision_used=guided and bool(note.get('hand_range') or note.get('contacts') or note.get('position'))))
         else:
             if not choices(note['pitch'], capo):
                 reason = 'out of range'
@@ -319,12 +340,13 @@ def add_alternatives(played, capo):
             shapes.append(tuple(shape))
         active = [x['fret'] for x in others if x['start'] <= n['start']]
         choice = (n['string'], n['fret'])
-        hint = n.get('hand_range') if n['vision_used'] else None
-        contacts = n.get('contacts', ()) if n['vision_used'] else ()
+        hint = n.get('hand_range') if n.get('vision_used') else None
+        contacts = n.get('contacts', ()) if n.get('vision_used') else ()
         options = [(s, f) for s, f in choices(n['pitch'], capo)
                    if s not in busy and all(playable_shape(shape[:s-1] + (f,) + shape[s:])
                                             for shape in shapes)]
+        position = n.get('position') if n.get('vision_used') else None
         ranked = sorted(options, key=lambda pos: (
-            pos != choice, movement(*pos, prior, active, hint, capo, contacts)))
+            pos != choice, movement(*pos, prior, active, hint, capo, contacts, position=position)))
         n['candidates'] = [dict(string=s, fret=f) for s, f in ranked][:3]
         prior = choice

@@ -122,6 +122,7 @@ frame.onclick = e => {
 $('clear').onclick = () => { points = []; paintFrame() }
 $('first').oninput = $('last').oninput = $('clear').onclick
 guidance.onchange = () => {
+  $('guidance-note').hidden = guidance.value !== 'auto' || !recording || !/\.(mov|mp4)$/i.test(recording.name)
   $('first').disabled = $('last').disabled = guidance.value !== 'manual'
   $('attach').hidden = guidance.value !== 'attach'
   $('calibration').hidden = guidance.value !== 'manual'
@@ -160,6 +161,9 @@ $('upload').onsubmit = async e => {
     const response = await check(await fetch('/transcribe',{method:'POST',body:form}))
     const {audio_url, ...data} = await response.json()
     clip = data
+    $('tracking').hidden = blank || !clip.tip_trace?.length
+    $('tracking').setAttribute('aria-pressed', 'false')
+    $('tracking-label').hidden = true
     notes = blank ? [] : data.notes.map(n=>({...n}))
     beforeAdd = null
     $('review').hidden = blank || !clip.dropped.length
@@ -174,6 +178,7 @@ $('upload').onsubmit = async e => {
     $('json').textContent = JSON.stringify(clip,null,2)
     openEditor()
     resetPlayer(source, audio_url)
+    resetSheet()
     startDraft(blank)
     resetTimer(blank)
     $('blank').checked = false

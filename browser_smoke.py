@@ -4,11 +4,76 @@ import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree
 
 from imageio_ffmpeg import get_ffmpeg_exe
 from playwright.sync_api import sync_playwright
 
 from synth import generate_chords
+
+
+def check_techniques(page):
+    """Exercise the real editor and all technique exports on a manual tab."""
+    page.fill('#sample', 'TT-9998')
+    page.click('#transcribe')
+    page.wait_for_selector('#results')
+    assert page.is_hidden('#watch') and page.is_hidden('#show-video')
+    assert page.locator('.note').count() == 0 and page.inner_text('#timer').startswith('Pause')
+    page.click('#insert')
+    page.fill('#fret', '5')
+    page.select_option('#technique', 'hammer_on')
+    page.click('#apply')
+    assert 'previous note' in page.inner_text('#feedback')
+    page.select_option('#technique', '')
+    page.click('#apply')
+    assert page.locator('.note').inner_text() == '5'
+    for i, (technique, fret) in enumerate([('hammer_on', 7), ('pull_off', 5),
+                                           ('bend', 7), ('harmonic', 7)], start=1):
+        page.click('#insert')
+        page.select_option('#string', '1')
+        page.fill('#start', str(i / 4))
+        page.fill('#end', str((i+1) / 4))
+        page.select_option('#technique', technique)
+        page.fill('#fret', str(fret))
+        page.click('#apply')
+        assert page.locator('.note').count() == i+1
+    symbols = ['5', 'h7', 'p5', '7b9', '<7>']
+    assert page.locator('.note').all_text_contents() == symbols
+    assert page.evaluate('current.pitch === 83')
+    assert 'B5' in page.inner_text('#technique-info')
+    assert page.evaluate('document.body.scrollWidth <= innerWidth')
+    page.click('#synth + span')
+    page.click('#next-technique')
+    assert page.evaluate("current.technique === 'hammer_on'")
+    page.wait_for_function('synthPlayback?.sources.size === 2')
+    page.locator('.note').nth(3).click()
+    page.wait_for_function('synthPlayback && [...synthPlayback.sources][0]?.detune.value >= 199')
+    page.locator('.note').last.click()
+    page.wait_for_function('synthPlayback && [...synthPlayback.sources][0] instanceof OscillatorNode')
+    page.locator('.note').first.click()
+    page.click('#delete')
+    assert page.locator('.note').first.inner_text() == '7'
+    page.click('#undo')
+    assert page.locator('.note').all_text_contents() == symbols
+
+    page.click('#export')
+    for fmt in ['json', 'txt', 'mid']:
+        with page.expect_download() as result:
+            page.click(f'[data-download={fmt}]')
+        content = result.value.path().read_bytes()
+        if fmt == 'json':
+            notes = json.loads(content)['notes']
+            assert [n.get('technique') for n in notes] == [
+                None, 'hammer_on', 'pull_off', 'bend', 'harmonic']
+            assert notes[3]['bend_semitones'] == 2
+        elif fmt == 'txt':
+            assert all(s in content.decode().splitlines()[0] for s in symbols)
+        else:
+            assert content.startswith(b'MThd')
+    page.click('#exports [data-close]')
+    for _ in symbols:
+        page.click('#undo')
+    assert page.locator('.note').count() == 0
 
 
 def check_editor(page, path):
@@ -55,14 +120,29 @@ def check_editor(page, path):
     assert page.locator('.note').count() == 7
     page.click('#undo')
     assert page.locator('.note').count() == 8
+    page.click('#music-view')
+    page.wait_for_function('written.size === notes.length')
+    page.locator('#paper g.note .notehead').nth(2).click()
+    page.wait_for_function('current === notes[2] && !audio.paused && !video.paused')
+    page.wait_for_function("written.get(current)[0].el.classList.contains('sounding')")
+    assert page.evaluate('parseFloat(sheetCursor.style.left) > 0')
+    page.select_option('#meter', '3/4')
+    page.wait_for_function('written.size === notes.length && !document.querySelector("#print-sheet").disabled')
+    assert page.pdf().startswith(b'%PDF')
+    page.click('#tab-view')
+    assert page.evaluate('buttons.get(current).classList.contains("selected")')
     page.click('#export')
-    for fmt in ['json', 'mid', 'txt']:
+    for fmt in ['json', 'mid', 'musicxml', 'txt']:
         with page.expect_download() as result:
             page.click(f'[data-download={fmt}]')
         content = result.value.path().read_bytes()
         if fmt == 'json':
             draft = json.loads(content)
             assert draft['verified'] is False and len(draft['notes']) == 8
+        elif fmt == 'musicxml':
+            score = ElementTree.fromstring(content)
+            assert score.findtext('.//beats') == '3'
+            assert len(score.findall('.//note/pitch')) == 8
         elif fmt == 'mid':
             assert content.startswith(b'MThd')
         else:
@@ -75,15 +155,7 @@ def check_editor(page, path):
     page.click('#new')
     page.check('#blank')
     page.set_input_files('#file', 'fixtures/riff.wav')
-    page.click('#transcribe')
-    page.wait_for_selector('#results')
-    assert page.is_hidden('#watch') and page.is_hidden('#show-video')
-    assert page.locator('.note').count() == 0 and page.inner_text('#timer').startswith('Pause')
-    page.click('#insert')
-    page.fill('#fret', '5')
-    page.click('#apply')
-    assert page.locator('.note').inner_text() == '5'
-    page.click('#undo')
+    check_techniques(page)
     page.click('#new')
     page.click('[data-demo=scale]')
     page.wait_for_selector('#results')
@@ -93,6 +165,8 @@ def check_editor(page, path):
 def check_drafts(page):
     # Start from the scale demo. Pending edits must survive every way out.
     page.fill('#fret', '13')
+    page.select_option('#technique', 'bend')
+    page.fill('#bend', '1.5')
     for selector in ('#next', '#delete', '#add', '#new', '.note:last-of-type'):
         page.locator(selector).last.click()
         assert page.input_value('#fret') == '13'
@@ -100,6 +174,7 @@ def check_drafts(page):
     page.click('#apply')
     page.click('#next')
     page.fill('#fret', '7')
+    page.select_option('#technique', 'harmonic')
     assert page.evaluate('hasChanges() && pendingEdit')
     dialogs = []
 
@@ -121,10 +196,15 @@ def check_drafts(page):
     page.wait_for_selector('#results')
     assert 'beforeunload' in dialogs and 'confirm' in dialogs, dialogs
     assert page.input_value('#fret') == '7'
+    assert page.input_value('#technique') == 'harmonic'
+    assert 'Touch fret 7' in page.inner_text('#technique-info')
     assert not page.is_checked('#verified')
     page.click('#cancel')
     page.click('#prev')
     assert page.input_value('#fret') == '13'
+    assert page.input_value('#technique') == 'bend' and page.input_value('#bend') == '1.5'
+    page.click('#cycle')
+    assert page.evaluate("current.technique === 'bend' && current.bend_semitones === 1.5")
     page.click('#discard-draft')
     assert not page.evaluate('hasChanges() || localStorage.getItem(draftKey)')
     assert page.input_value('#fret') != '13'

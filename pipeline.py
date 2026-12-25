@@ -14,7 +14,8 @@ from imageio_ffmpeg import get_ffmpeg_exe
 from detect import detect
 from fingering import assign
 from timing import columns
-from hints import apply_hints
+from hints import MAX_FRAME_GAP, MissingChecksum, apply_hints, frame_period
+from techniques import analyze
 
 FORMATS = {'.mp4': 'mov', '.mov': 'mov', '.mp3': 'mp3', '.wav': 'wav'}
 
@@ -69,7 +70,7 @@ def first_video_time(source):
 
 
 def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksum=None,
-               calibration=None):
+               calibration=None, auto_hints=False):
     metadata = dict(capo=capo)
     with TemporaryDirectory() as folder:
         wav = Path(folder) / 'mono.wav'
@@ -80,12 +81,13 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
         if include_audio:
             metadata['audio_url'] = 'data:audio/wav;base64,' + base64.b64encode(
                 wav.read_bytes()).decode('ascii')
-        detected = detect(wav)
-    detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
-    for n in detected:
-        n['end'] = min(n['end'], duration)
-    usable = [n for n in detected if 'reason' not in n]
-    with TemporaryDirectory() as folder:
+        bend_candidates = []
+        detected = detect(wav, capo=capo, bend_candidates=bend_candidates)
+        detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
+        for n in detected:
+            n['end'] = min(n['end'], duration)
+        usable = [n for n in detected if 'reason' not in n]
+        observations, trace = [], []
         warning = None
         offset = 0.
         try:
@@ -97,15 +99,28 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
             if vision_path and not checksum:
                 checksum = file_checksum(source)
             metadata['vision_summary'] = warning or apply_hints(
-                usable, vision_path, checksum, max(duration, container_duration), offset)
-        except ValueError:
-            if not calibration:
+                usable, vision_path, checksum, max(duration, container_duration), offset,
+                observations=observations, trace=trace if include_audio else None)
+            if trace:
+                metadata['tip_trace'] = trace
+                period = frame_period([t for t, _ in trace])
+                metadata['tip_display_s'] = min(MAX_FRAME_GAP, max(.06, period * 1.05))
+        except MissingChecksum:
+            vision_path = None
+            metadata['vision_fallback'] = True
+            metadata['vision_summary'] = 'Audio only. Regenerate tracking with the recording checksum.'
+        except (OSError, ValueError):
+            if not (calibration or auto_hints):
                 raise
             vision_path = None
+            metadata['vision_fallback'] = True
             metadata['vision_summary'] = 'Audio only. Could not align vision with this recording.'
-    notes, dropped = assign(usable, capo)
+        notes, dropped = assign(usable, capo)
+        absorbed = analyze(wav, notes, capo, observations, out_of_range=dropped,
+                           bend_candidates=bend_candidates)
+        dropped.extend(absorbed)
     if vision_path:
-        used = sum(n['vision_used'] for n in notes)
+        used = sum(bool(n.get('vision_used')) for n in notes)
         changed = sum(n.get('vision_changed', False) for n in notes)
         metadata['vision_summary'] += f' {used} played notes had hints. {changed} changed string vs audio alone.'
         cuts = [n['audio_end'] - n['end'] for n in notes if n.get('audio_end', 0) > n['end']]
@@ -115,6 +130,16 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
     return render(notes, sorted(dropped, key=lambda n: n['start'])) | metadata
 
 
+def tab_token(note):
+    fret = note['fret']
+    technique = note.get('technique')
+    if technique == 'bend':
+        return f"{fret}b{fret + note['bend_semitones']:g}"
+    if technique == 'harmonic':
+        return f'<{fret}>'
+    return {'hammer_on': 'h', 'pull_off': 'p'}.get(technique, '') + str(fret)
+
+
 def render(notes, dropped):
     # Anchor each strum to its first onset. Never chain adjacent short
     # intervals together or overwrite a repeated string.
@@ -122,16 +147,17 @@ def render(notes, dropped):
     lines = [name + '|' for name in 'eBGDAE']
     highlights = []
     for index, group in enumerate(columns(ordered)):
-        column = ['---'] * 6
+        width = max(3, 1 + max(len(tab_token(n)) for n in group))
+        column = ['-'*width] * 6
         for note in group:
             note['column'] = index
             row = note['string'] - 1
-            fret = str(note['fret'])
+            fret = tab_token(note)
             if ((note.get('confidence') is not None and note['confidence'] < .5)
                     or note.get('placement_conflict') or note.get('damped')
                     or note.get('audio_end', 0) > note.get('end', 0)):
                 highlights.append([row, len(lines[row]), len(fret)])
-            column[row] = fret.ljust(3, '-')
+            column[row] = fret.ljust(width, '-')
         for i, cell in enumerate(column):
             lines[i] += cell
     return dict(engine='Basic Pitch', notes=ordered, dropped=dropped,

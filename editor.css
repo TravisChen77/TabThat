@@ -43,6 +43,7 @@ select,summary,input[type=range] {cursor:pointer}
 summary {color:var(--blue); font-size:.9rem; font-weight:550}
 #intake {max-width:720px; margin:clamp(2rem,7vh,6rem) auto}
 #intake p {margin:.55rem 0 1.55rem}
+#intake #guidance-note {margin:-.6rem 0 1.1rem; font-size:.88rem}
 #upload {padding:clamp(1rem,2vw,1.6rem)}
 #drop {cursor:pointer; background:#f5f8ff; border:1.5px dashed #aac0ee; border-radius:10px; min-height:190px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.6rem; padding:1rem; position:relative; text-align:center}
 #drop:hover,#drop.drag {background:#ebf1ff; border-color:var(--blue)}
@@ -82,8 +83,13 @@ summary {color:var(--blue); font-size:.9rem; font-weight:550}
 .sheet-head button,.tools button {min-height:32px; font-size:.82rem; padding:.35rem .65rem}
 #uncertain:before {content:''; width:8px; height:8px; background:#f7b63b; border-radius:50%}
 .tools {border-top:1px solid var(--line)}
+#technique-key {font-size:.82rem; color:var(--muted); gap:.8rem}
+#technique-key b,button.note.articulation:not(.low,.selected,.sounding) {color:#006b65}
 #undo {margin-left:auto}
 #tab {overflow-y:auto; position:relative; height:clamp(348px,calc(100vh - 399px),680px); scrollbar-gutter:stable; padding:1px 0}
+@media(min-width:901px){
+  .sheet:has(#technique-key:not([hidden])) #tab {height:clamp(348px,calc(100vh - 456px),680px)}
+}
 .staff {height:110px; margin:45px 24px 24px 51px; position:relative; cursor:crosshair; border-inline:1.5px solid #63718a}
 .staff+.staff {margin-top:58px}
 .string {position:absolute; width:100%; height:1px; background:#9eaac0; font:600 13px/1 ui-monospace,monospace; text-indent:-25px; line-height:0; color:#65738a}
@@ -107,7 +113,11 @@ aside {display:grid; gap:1rem}
 .inspector {padding:1.15rem; min-width:0}
 #note-detail {display:block; margin-top:.25rem}
 .edit-fields {display:grid; grid-template-columns:1.4fr .8fr 1fr 1fr; margin:.95rem 0; gap:.45rem}
-.edit-fields select,.edit-fields input[type=number] {font-size:.85rem; padding:.42rem; appearance:textfield}
+.edit-fields select,.edit-fields input[type=number],.technique-fields select,.technique-fields input[type=number] {font-size:.85rem; padding:.42rem; appearance:textfield}
+.technique-fields {margin:-.3rem 0 .95rem; flex-wrap:nowrap}
+.technique-fields label:first-child {flex:1}
+#bend-field {width:33%}
+#technique-info:not(:empty) {font-size:.84rem; margin:-.45rem 0 .9rem}
 .inspector button {padding:.4rem .58rem; font-size:.82rem; min-height:33px}
 #apply {margin-left:auto}
 #choices {margin-top:.65rem}
@@ -144,6 +154,47 @@ kbd {padding:2px 5px; background:#edf1f6; border-radius:4px; color:var(--navy)}
   .sheet-head,.tools {padding:.65rem}
   .sheet-head h2 {font-size:1rem}
   .tools button {font-size:.8rem}
+  #technique-key {display:grid; grid-template-columns:1fr 1fr; gap:.4rem}
+  #next-technique {grid-column:1/-1}
   .staff {margin-left:37px; margin-right:16px}
   .inspector {padding:.85rem}
+}
+
+.views {gap:.25rem}
+.views button {border-color:transparent; font-size:.92rem}
+#rhythm {padding:.6rem 1rem; background:#f7f9fc; border-bottom:1px solid var(--line); gap:.75rem}
+#rhythm,#rhythm label,#rhythm button {font-size:.8rem}
+#rhythm span {color:var(--muted)}
+#rhythm label {display:flex; align-items:center; gap:.35rem}
+#rhythm button,#rhythm input[type=number],#rhythm select {font-size:.82rem; padding:.22rem .38rem; min-height:31px; width:auto; margin:0}
+#rhythm input[type=number] {width:4.5rem}
+#rhythm #print-sheet {margin-left:auto}
+#notation {position:relative; height:clamp(326px,calc(100vh - 456px),680px); overflow:auto; scrollbar-gutter:stable}
+#sheet-status:not(:empty) {padding:1rem}
+#paper {position:relative; padding:14px 10px}
+#paper>svg {display:block; width:100%; margin:0 0 12px; fill:var(--navy); stroke:var(--navy)}
+#paper .note {cursor:pointer; pointer-events:bounding-box}
+#paper .notehead {pointer-events:bounding-box}
+#paper .note.low {fill:#a85f00; stroke:#a85f00; color:#a85f00}
+#paper .note:is(:hover,.selected,.sounding) {fill:var(--blue); stroke:var(--blue); color:var(--blue)}
+#paper .note.selected .notehead {filter:drop-shadow(0 0 3px #598aff)}
+#paper .cursor {z-index:2}
+@media(max-width:640px) {
+  #rhythm {gap:.4rem; padding:.45rem}
+  #rhythm span {width:100%}
+  .sheet-head .views {flex:1}
+}
+@media print {
+  body,:root {background:white}
+  header,#intake,#transport,aside,.track .row,.sheet-head,.tools,#rhythm,.foot,details,dialog,#paper .cursor {display:none !important}
+  .shell,#studio,.sheet,#notation,#paper {width:100%; height:auto; display:block; padding:0; overflow:visible; border:0; box-shadow:none}
+  #paper>svg {break-inside:avoid; max-height:89vh; margin:0 auto}
+  #paper>svg+svg {break-before:page}
+  #paper .note:is(.selected,.low,.sounding) {color:black; fill:black; stroke:black}
+  #paper .note.selected .notehead {filter:none}
+}
+#tracking-label {
+  position:absolute; left:.55rem; top:.55rem; right:.55rem; width:fit-content;
+  padding:.35rem .55rem; border-radius:6px; color:white; background:#101623e8;
+  font:600 .77rem/1.55 ui-monospace,monospace; white-space:pre-wrap; pointer-events:none
 }

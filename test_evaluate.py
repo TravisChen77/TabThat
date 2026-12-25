@@ -63,6 +63,15 @@ class ScoringTests(unittest.TestCase):
         self.assertAlmostEqual(pair['guided_end_ms'], 0.)
         self.assertIsNone(score([], truth, 1, compare=True)['paired']['audio_end_ms'])
 
+    def test_technique_added_or_absorbed_does_not_shift_paired_matches(self):
+        truth = [reference(0, 1, 0), reference(.5, 2, 5), reference(.8, 4, 0)]
+        audio = [played(0, 64, 1, 0), played(.5, 64, 1, 0)]
+        guided = [played(.5, 64, 2, 5), played(.8, 50, 4, 0)]
+        pair = score(guided, truth, 1, baseline=audio)['paired']
+        self.assertEqual((pair['audio_hits'], pair['guided_hits'], pair['hits']), (2, 2, 1))
+        self.assertEqual((pair['helped'], pair['hurt'], pair['cuts']), (1, 0, 0))
+        self.assertEqual(pair['lost_s'], 0)
+
     def test_swapped_unisons_still_match_both_placements(self):
         truth = [reference(0, 1, 0), reference(0, 2, 5)]
         notes = [dict(played(0, 64, 2, 5), audio_position=dict(string=1, fret=0)),
@@ -131,6 +140,7 @@ class ManifestTests(unittest.TestCase):
         (self.verified / 'TT-0013.json').write_text(json.dumps(self.label))
         main(self.args)
         self.assertIn('Guided exact', self.report.read_text())
+        self.transcribe.assert_called_with(self.source, capo=5)
         self.hints.unlink()
         main(self.args)
         self.assertNotIn('Guided exact', self.report.read_text())

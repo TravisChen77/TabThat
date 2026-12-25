@@ -4,6 +4,8 @@ const $ = id => document.getElementById(id)
 const audio = $('audio')
 const video = $('video')
 const tuning = [64, 59, 55, 50, 45, 40]
+const harmonicIntervals = {5: 24, 7: 19, 12: 12}
+const techniqueNames = {hammer_on: 'Hammer-on', pull_off: 'Pull-off', bend: 'Bend', harmonic: 'Natural harmonic'}
 const previewDuration = 1.5
 const strumMicroseconds = 55000  // timing.STRUM_US
 let clip, notes, current, buttons, stopAt, videoUrl, timingSource
@@ -28,7 +30,22 @@ function conflict(note, exclude) {
     note.start < n.end && n.start < note.end)
 }
 function pitch(note) {
-  return tuning[note.string - 1] + clip.capo + note.fret
+  const interval = note.technique === 'harmonic' ? harmonicIntervals[note.fret] : note.fret
+  return tuning[note.string - 1] + clip.capo + interval
+}
+function noteName(midi) {
+  const names = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
+  return names[midi%12] + (Math.floor(midi/12)-1)
+}
+function legato(note) {
+  return note.technique === 'hammer_on' || note.technique === 'pull_off'
+}
+function predecessor(note, exclude = null) {
+  return notes.findLast(n => n !== exclude && n.string === note.string && n.start < note.start)
+}
+function validLink(note, previous) {
+  return previous && previous.technique !== 'harmonic' &&
+    (note.technique === 'hammer_on' ? previous.fret < note.fret : previous.fret > note.fret)
 }
 // Mirror fingering.playable_shape. A barre cannot cross a lower sounding fret.
 function playableShape(frets) {
@@ -49,7 +66,7 @@ function playableShape(frets) {
 function alternatives(note) {
   // Consider every position in a stable ring so repeated clicks reach each
   // valid string, including ones freed since the prediction was generated.
-  const options = positions(note.pitch)
+  const options = positions(note.pitch, note.technique)
   const i = options.findIndex(p => p.string === note.string)
   const others = notes.filter(n => n !== note && note.start < n.end && n.start < note.end)
   const busy = new Set(others.map(n => n.string))
@@ -62,12 +79,15 @@ function alternatives(note) {
     for (const old of live) shape[old.string - 1] = old.fret
     shapes.push(shape)
   }
-  return [...options.slice(i + 1), ...options.slice(0, i)].filter(p =>
-    !busy.has(p.string) && shapes.every(shape => {
+  return [...options.slice(i + 1), ...options.slice(0, i)].filter(p => {
+    const option = {...note, ...p}
+    if (legato(note) && !validLink(option, predecessor(option, note))) return false
+    return !busy.has(p.string) && shapes.every(shape => {
       const test = shape.slice()
       test[p.string - 1] = p.fret
       return playableShape(test)
-    }))
+    })
+  })
 }
 function time(value) { return Number(value.toFixed(4)) }
 function needsReview(note) {
@@ -86,6 +106,30 @@ $('verified').onchange = () => {
 }
 $('export-id').oninput = resetVerification
 
+function techniqueInfo() {
+  const technique = $('technique').value
+  $('bend').disabled = $('bend-field').hidden = technique !== 'bend'
+  const messages = []
+  if (technique && current?.technique === technique && $('cancel').hidden) {
+    const source = current.technique_source
+    if (source === 'audio' || source === 'audio+video') {
+      messages.push('Suggested by ' + (source === 'audio+video' ? 'audio and video' : 'audio') + '.')
+      if (current.technique_evidence) messages.push(current.technique_evidence)
+    }
+  }
+  const fret = $('fret').valueAsNumber
+  const touch = technique === 'harmonic' && fret in harmonicIntervals
+  const hint = {
+    harmonic: touch
+      ? 'Touch fret ' + fret + ' lightly for ' + noteName(pitch({fret, technique, string:Number($('string').value)})) + '.'
+      : 'Enter the touch fret (5, 7 or 12) relative to the capo.',
+    bend: 'Enter the starting fret. A full bend raises it by two semitones.',
+    hammer_on: 'Hammer onto this fret from a lower fret on the same string.',
+    pull_off: 'Pull off to this fret from a higher fret on the same string.'
+  }
+  if (technique) messages.push(hint[technique])
+  $('technique-info').textContent = messages.join(' ')
+}
 function fields(note) {
   timingSource = note
   $('string').value = note.string
@@ -93,6 +137,9 @@ function fields(note) {
   $('start').value = time(note.start)
   $('end').value = time(note.end)
   $('cancel').hidden = Boolean(current)
+  $('technique').value = note.technique || ''
+  $('bend').value = note.bend_semitones ?? 2
+  techniqueInfo()
   $('apply').textContent = current ? 'Apply' : 'Add note'
   $('cycle').hidden = $('delete').hidden = !current
   const other = current ? alternatives(note) : []
@@ -111,6 +158,8 @@ function select(note, listen = false) {
   $('next').disabled = index < 0 || index === notes.length - 1
   $('replay').disabled = $('add').disabled = !current
   $('uncertain').disabled = !current || !notes.some(needsReview)
+  $('next-technique').disabled = !current
+  selectWrittenNote(note, listen)
   $('edit').hidden = !current
   for (const [n, button] of buttons) {
     button.classList.toggle('selected', n === current)
@@ -120,8 +169,7 @@ function select(note, listen = false) {
   if (!current) return
   fields(current)
   const score = note.confidence == null ? 'Manual' : 'Model score ' + note.confidence.toFixed(2)
-  const names = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
-  $('selection').textContent = names[note.pitch%12] + (Math.floor(note.pitch/12)-1) +
+  $('selection').textContent = noteName(note.pitch) +
     ' · Selected ' + (index+1) + ' of ' + notes.length
   $('note-detail').textContent = [score,
     note.vision_changed ? 'Vision changed placement from string ' + note.audio_position.string +
@@ -132,6 +180,8 @@ function select(note, listen = false) {
     note.detected_end > note.end ? (note.damped ? 'Finger released' : 'String reused') +
       ' · original end ' + time(note.detected_end) + ' s' : '',
     note.short_attack ? 'Short attack recovered' : '',
+    note.position?.shift ? 'Position shift '+note.position.shift : '',
+    note.position?.held ? 'Position estimated across tracking gap' : '',
     note.recovered ? 'Possible additional chord tone' : ''
   ].filter(Boolean).join(' · ')
   const button = buttons.get(current)
@@ -160,7 +210,11 @@ function render(note) {
   $('stats').textContent = [clip.sample_id, 'Standard tuning', 'Capo ' + clip.capo,
     notes.length+' notes', columns.filter(c=>Object.keys(c).length>2).length+' chords',
     notes.filter(needsReview).length+' flagged'].filter(Boolean).join('  ·  ')
+  const techniques = notes.filter(n => n.technique).length
+  $('technique-key').hidden = !techniques
+  $('next-technique').textContent = 'Next technique (' + techniques + ')'
   drawScore(columns)
+  if (sheetView) drawSheet()
   $('undo').disabled = !undo.length
   select(note)
   if (!notes.length) status('feedback', 'Seek in the recording and use + At playhead to add a note.')
@@ -168,10 +222,13 @@ function render(note) {
 
 $('prev').onclick = () => select(notes[notes.indexOf(current) - 1], true)
 $('next').onclick = () => select(notes[notes.indexOf(current) + 1], true)
-$('uncertain').onclick = () => {
+function nextMatching(test) {
   const rest = notes.slice(notes.indexOf(current) + 1)
-  select(rest.find(needsReview) || notes.find(needsReview), true)
+  const next = rest.find(test) || notes.find(test)
+  if (next) select(next, true)
 }
+$('uncertain').onclick = () => nextMatching(needsReview)
+$('next-technique').onclick = () => nextMatching(n => n.technique)
 $('replay').onclick = () => listenTo(current)
 let beforeAdd
 function add(note, restoring = false) {
@@ -188,14 +245,19 @@ function add(note, restoring = false) {
   resetVerification()
   if (!restoring) saveDraft()
 }
-function positions(midi) {
+function positions(midi, technique) {
+  if (technique === 'harmonic') {
+    return tuning.flatMap((_, i) => Object.keys(harmonicIntervals)
+      .map(fret => ({string:i+1, fret:Number(fret)}))
+      .filter(p => p.fret + clip.capo <= 19 && pitch({...p, technique}) === midi))
+  }
   return tuning.map((base, i) => ({string: i + 1, fret: midi - base - clip.capo}))
     .filter(p => p.fret >= 0 && p.fret <= 19 - clip.capo)
 }
 $('hear').onclick = () => listenToOriginal(clip.dropped[$('dropped').value].start)
 $('restore').onclick = () => {
   const n = clip.dropped[$('dropped').value]
-  const options = positions(n.pitch)
+  const options = positions(n.pitch, n.technique)
   if (!options.length) {
     return status('feedback', 'This pitch is outside the fret range. Add a corrected pitch at the playhead.', true)
   }
@@ -224,6 +286,7 @@ $('edit').oninput = () => {
   pendingEdit = true
   $('cancel').hidden = false
   $('cycle').disabled = true
+  techniqueInfo()
   resetVerification()
   saveDraft()
 }
@@ -231,11 +294,26 @@ function change(replacement) {
   pendingEdit = false
   undo.push({notes: [...notes], current: current || beforeAdd})
   const index = notes.indexOf(current)
+  const links = new Map(notes.filter(legato).map(n => [n, predecessor(n)]))
   if (index === -1) notes.push(replacement)
   else if (replacement) notes[index] = replacement
   else notes.splice(index, 1)
+  // Moving or deleting the source of a slur can invalidate its destination.
+  // Clone that note so undo restores both ends of the gesture.
+  notes.sort((a, b) => a.start - b.start || a.pitch - b.pitch)
+  let cleared = false
+  notes = notes.map(n => {
+    if (n === replacement || !legato(n)) return n
+    const expected = links.get(n) === current ? replacement : links.get(n)
+    const previous = predecessor(n)
+    if (previous === expected && validLink(n, previous)) return n
+    cleared = true
+    const {technique, technique_source, technique_evidence, ...plain} = n
+    return plain
+  })
   render(replacement || notes[index] || notes.at(-1))
   saveDraft()
+  if (cleared) status('feedback', 'A linked hammer-on or pull-off lost its starting note. Undo restores it.')
 }
 $('undo').onclick = () => {
   if (!canLeaveNote()) return
@@ -248,8 +326,9 @@ $('delete').onclick = () => { if (canLeaveNote()) change(null) }
 $('cycle').onclick = () => {
   const next = alternatives(current)[0]
   if (!next) return
-  const {pitch, start, end, confidence} = current
-  change({...next, pitch, start, end, confidence})
+  const {pitch, start, end, confidence, technique, bend_semitones} = current
+  change({...next, pitch, start, end, confidence, technique, bend_semitones,
+    technique_source: technique ? 'manual' : undefined})
 }
 $('edit').onsubmit = event => {
   event.preventDefault()
@@ -267,14 +346,50 @@ $('edit').onsubmit = event => {
     return status('feedback', 'String ' + draft.string + ' is busy from ' +
       time(occupied.start) + ' to ' + time(occupied.end) + ' s.', true)
   }
+  const technique = $('technique').value
+  if (technique) {
+    draft.technique = technique
+    draft.technique_source = 'manual'
+    if (technique === 'bend') draft.bend_semitones = $('bend').valueAsNumber
+    if (technique === 'harmonic' && !(draft.fret in harmonicIntervals)) {
+      return status('feedback', 'A natural harmonic needs a touch at fret 5, 7 or 12.', true)
+    }
+    if (legato(draft) && !validLink(draft, predecessor(draft, current))) {
+      const direction = technique === 'hammer_on' ? 'lower' : 'higher'
+      return status('feedback', 'The previous note on this string must have a ' +
+        direction + ' fret and cannot be a harmonic.', true)
+    }
+  }
   draft.pitch = pitch(draft)
-  const samePitch = current && current.pitch === draft.pitch
-  draft.confidence = samePitch ? current.confidence : null
-  if (current && Object.keys(draft).every(key => current[key] === draft[key])) {
+  if (current && ['start','end','string','fret','technique','bend_semitones']
+    .every(key => (current[key] ?? undefined) === draft[key])) {
     if (pendingEdit) $('cancel').click()
     return
   }
+  const samePitch = current && current.pitch === draft.pitch
+  draft.confidence = samePitch ? current.confidence : null
+  if (samePitch && current.start === draft.start && current.string === draft.string) {
+    for (const key of ['position','vision_used','vision_evidence','vision_changed','audio_position',
+                       'placement_conflict','short_attack','recovered']) {
+      if (key in current) draft[key] = current[key]
+    }
+    if (current.end === draft.end) {
+      for (const key of ['detected_end','audio_end','damped']) {
+        if (key in current) draft[key] = current[key]
+      }
+    }
+  }
   change(draft)
+}
+
+function exportPayload() {
+  const {source_filename, source_checksum, capo, duration_s} = clip
+  const sample_id = $('export-id').checkValidity() ? $('export-id').value : null
+  return {
+    source_filename, source_checksum, capo, duration_s, sample_id,
+    notes: notes.map(({string, fret, pitch, start, end, technique, bend_semitones}) =>
+      ({string, fret, pitch, start, end, technique, bend_semitones}))
+  }
 }
 
 async function download(format) {
@@ -282,16 +397,13 @@ async function download(format) {
     return status('export-status', 'Apply or cancel the pending edit before exporting.', true)
   }
   if (format === 'json' && !$('export-id').reportValidity()) return
-  const {source_filename, source_checksum, capo, duration_s} = clip
-  const sample_id = $('export-id').checkValidity() ? $('export-id').value : null
-  const payload = {
-    source_filename, source_checksum, capo, duration_s, sample_id,
-    verified: format === 'json' && $('verified').checked,
-    notes: notes.map(({string, fret, pitch, start, end}) => ({string, fret, pitch, start, end}))
-  }
+  const payload = exportPayload()
+  const {sample_id, source_filename} = payload
+  payload.verified = format === 'json' && $('verified').checked
   status('export-status', 'Preparing download…')
   try {
-    const response = await check(await fetch('/export?format=' + format, {
+    const settings = format === 'musicxml' ? sheetSettings() : ''
+    const response = await check(await fetch('/export?format=' + format + settings, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)
     }))
     const link = document.createElement('a')

@@ -59,4 +59,5 @@ typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.1
 uvicorn==0.34.2
+verovio==5.5.0
 setuptools==65.5.0

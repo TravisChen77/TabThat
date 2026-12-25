@@ -16,7 +16,7 @@ deactivate
 
 Keep the environment at `.venv-vision/` beside `vision.py`. Start the
 [main editor](README.md) from the audio environment. Choose a video,
-set **Fingering guidance** to **Calibrate video** and seek to an early,
+set **Fingering & technique guidance** to **Calibrate video** and seek to an early,
 clear view of the fretboard. Enter two wire numbers from 0 to 19 and mark the four
 corners in the order below. Count physical frets from the nut even with
 a capo. Select **Transcribe**. The browser sends the original recording
@@ -27,7 +27,10 @@ matches the selected time against video presentation timestamps and
 rescales the oriented video coordinates. Frames before calibration have
 no direct hint. The worker skips the annotated MP4 and passes temporary
 JSONL to the audio pipeline. Exiting the request removes these files.
-The editor's **Auto** mode can reuse saved hints for a manifest match.
+The editor's **Auto** mode can reuse saved hints for a manifest match or
+use the embedded video checksum when there is no configured manifest.
+Only checksum-matched tracking can guide fingering or confirm a [technique](TECHNIQUES.md).
+Files missing a checksum fall back to audio alone.
 To retain a visual overlay or hints for later use, use the standalone
 tool below.
 
@@ -254,3 +257,33 @@ individual frame predictions.
 - The analyzer still runs separately. Moving necks, misleading edges or
   a hidden palm can still yield bad ranges or no hint. Inspect the overlay
   and omit the JSONL if calibration drifts. Missing hints default to audio.
+
+## Checking position changes
+
+With checksum-matched tracking, choose **Show tracking** beside **Video**.
+The overlay shows estimated physical frets for the index, middle, ring and
+pinky (I, M, R, P), plus the sounding tab on each string. Tab frets are
+relative to the capo. The fingers can hover. A displayed number alone
+does not establish contact.
+
+The solver uses a cluster of visible tips on a calibrated board even when
+palm tracking is weak. Repeated contact from the same finger carries more
+weight when the string also matches. A change of at least 2.5 frets between
+nearby supported attacks reduces the cost of moving the hand. A short gap
+can borrow a position only when stable frames on both sides agree. The
+overlay labels these estimates separately. It never invents a contact
+during a gap. Audio-only clips retain the original fingering path.
+
+To check the private acoustic regression locally, regenerate predictions
+before running the test. The test skips if the local output is absent.
+
+```sh
+.venv/bin/python evaluate.py --vision-dir out/vision --output out/shifts --report out/shifts.md
+.venv/bin/python -m unittest -v test_positions
+```
+
+On the 25-clip run, eight recordings had saved calibration. Compared with
+the previous technique-aware drafts, 49 placements changed, with the same
+1,326 pitches and onsets. TT-0009 moved to B-string fret 10 at 26.86 s.
+The observed movement supports a higher position. Exact fingerings still
+need review against the player's tab.

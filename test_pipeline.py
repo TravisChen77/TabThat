@@ -42,6 +42,18 @@ class PipelineTests(unittest.TestCase):
                             self.assertIn(n['fret'], range(20))
                             self.assertEqual(TUNING[n['string']-1]+n['fret'], pitches[i])
 
+    def test_stale_automatic_tracking_falls_back_but_attachment_rejects(self):
+        from pipeline import transcribe
+        source = Path('fixtures/scale.wav')
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'wrong.jsonl'
+            path.write_text('{"time_s":0,"source_checksum":"different"}')
+            result = transcribe(source, vision_path=path, auto_hints=True)
+            self.assertTrue(result['vision_fallback'])
+            self.assertEqual([n['pitch'] for n in result['notes']], CASES['scale'])
+            with self.assertRaisesRegex(ValueError, 'different recording'):
+                transcribe(source, vision_path=path)
+
     def test_integrated_calibration(self):
         import json
         from unittest.mock import patch

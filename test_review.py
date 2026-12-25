@@ -1,6 +1,7 @@
 """Exercise local review and upload routing without private recordings or a tracker."""
 from contextlib import chdir
 import csv
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -113,3 +114,17 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(self.upload(calibration='{}', attached=True).status_code, 400)
         self.assertEqual(self.upload(calibration='{}', saved_hints=True).status_code, 400)
         self.assertEqual(self.transcribe.call_count, 2)
+
+    def test_auto_without_manifest_uses_embedded_checksum_only(self):
+        self.hints.parent.mkdir(parents=True)
+        (self.hints.parent / 'broken.jsonl').write_text('{')
+        self.hints.write_text(json.dumps({'source_checksum': file_checksum(self.video)}) + '\n')
+        with patch.dict(os.environ, TABTHAT_MANIFEST=''):
+            result = self.upload(auto_hints=True).json()
+            self.assertIsNone(result['sample_id'])
+            self.assertEqual(self.transcribe.call_args.kwargs['vision_path'], self.hints)
+            self.upload(auto_hints=False)
+            self.assertIsNone(self.transcribe.call_args.kwargs['vision_path'])
+            self.video.write_bytes(b'different video')
+            self.upload(auto_hints=True)
+            self.assertIsNone(self.transcribe.call_args.kwargs['vision_path'])

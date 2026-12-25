@@ -2,7 +2,10 @@
 
 // Only edit data is stored. A recording and a confirmed verification are
 // never serialized. Blind transcription and assisted review stay separate.
-const editFields = ['string', 'fret', 'start', 'end']
+const editFields = ['string', 'fret', 'start', 'end', 'technique', 'bend']
+function draftNote({string, fret, start, end, technique, bend_semitones}) {
+  return {string, fret, start, end, technique, bend_semitones}
+}
 let pendingEdit = false
 let draftKey, savedDraft, manualSession
 
@@ -33,7 +36,7 @@ function saveDraft() {
   const snapshot = hasChanges() ? JSON.stringify({
     duration: clip.duration_s, applied: Boolean(undo.length), pending,
     selected: notes.indexOf(current || beforeAdd),
-    notes: notes.map(({string, fret, start, end}) => ({string, fret, start, end}))
+    notes: notes.map(draftNote)
   }) : null
   try {
     if (localStorage.getItem(draftKey) !== savedDraft) {
@@ -52,23 +55,33 @@ function saveDraft() {
 function readDraft(raw) {
   const data = JSON.parse(raw)
   if (data.duration !== clip.duration_s || !Array.isArray(data.notes)) throw Error()
-  const released = Array(6).fill(0)
+  const last = new Map()
   let previous = 0
   // Reuse prediction metadata only when the note still matches this run.
-  const original = new Map(notes.map(n => [JSON.stringify(editFields.map(k => n[k])), n]))
-  const restored = data.notes.map(({string, fret, start, end}) => {
+  const original = new Map(notes.map(n => [JSON.stringify(draftNote(n)), n]))
+  const restored = data.notes.map(row => {
+    const n = draftNote(row)
+    const {string, fret, start, end, technique, bend_semitones} = n
+    const prior = last.get(string)
     if (!Number.isInteger(string) || string < 1 || string > 6 ||
         !Number.isInteger(fret) || fret < 0 || fret + clip.capo > 19 ||
         !Number.isFinite(start) || !Number.isFinite(end) || previous > start ||
-        released[string-1] > start || start >= end || end > clip.duration_s) throw Error()
+        (prior && prior.end > start) || start >= end || end > clip.duration_s ||
+        (technique != null && !Object.hasOwn(techniqueNames, technique)) ||
+        (legato(n) && !validLink(n, prior)) ||
+        (technique === 'harmonic' && !(fret in harmonicIntervals)) ||
+        (technique === 'bend' ? !Number.isFinite(bend_semitones) ||
+          bend_semitones < .5 || bend_semitones > 4 : bend_semitones != null)) throw Error()
     previous = start
-    released[string-1] = end
-    return original.get(JSON.stringify([string, fret, start, end])) ||
-      {string, fret, start, end, pitch: pitch({string, fret}), confidence: null}
+    last.set(string, n)
+    return original.get(JSON.stringify(n)) || {...n, pitch: pitch(n), confidence: null,
+      technique_source: technique ? 'manual' : undefined}
   })
   const {pending, selected} = data
   if (typeof data.applied !== 'boolean' || !Number.isInteger(selected) ||
       selected < -1 || selected >= restored.length) throw Error()
+  // Existing Day 3 drafts have four fields and no articulations.
+  if (Array.isArray(pending?.values) && pending.values.length === 4) pending.values.push('', '2')
   if (pending && ((!pending.adding && selected < 0) ||
       !Number.isFinite(pending.start) || !Number.isFinite(pending.end) ||
       !Array.isArray(pending.values) || pending.values.length !== editFields.length ||
@@ -106,6 +119,7 @@ function startDraft(blank) {
     pendingEdit = true
     $('cancel').hidden = false
     $('cycle').disabled = true
+    techniqueInfo()
   }
   draftStatus('Local draft restored. Check the notes before verifying.')
 }
