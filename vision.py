@@ -508,9 +508,12 @@ def run(args):
         raise ValueError("Cannot read video or frame rate")
     prefix = str(args.out)
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    make_overlay = not getattr(args, "no_overlay", False)
     movie = Path(prefix + ".mp4")
     saved = Path(prefix + ".calibration.json")
-    outputs = [movie, Path(prefix + ".jsonl")] + ([saved] if args.pick else [])
+    outputs = [Path(prefix + ".jsonl")] + ([movie] if make_overlay else [])
+    if args.pick:
+        outputs.append(saved)
     if any(
         path.resolve() == args.video.resolve()
         or (args.calibration and path.resolve() == args.calibration.resolve())
@@ -524,6 +527,7 @@ def run(args):
     if data.get("auto_orient"):
         cap.set(cv.CAP_PROP_ORIENTATION_AUTO, 1)
     start_frame = data.get("start_frame", 0)
+    start_time = data.get("time_s")
     if type(start_frame) is not int or start_frame < 0:
         raise ValueError("Use a nonnegative integer calibration frame.")
     ok, frame = cap.read()
@@ -551,6 +555,15 @@ def run(args):
         data.update(calibrate(selection if start_frame else frame, args))
         saved.write_text(json.dumps(data, indent=2))
     calibration_quad = np.float32(data["corners"])
+    if start_time is not None:
+        # Editor clicks are in display-oriented video pixels. Refuse a
+        # mismatched rotation instead of silently stretching a portrait shot.
+        width, height = data["width"], data["height"]
+        if min(width, height) <= 0 or not np.isclose(
+            width / height, frame_w / frame_h, rtol=0.02
+        ):
+            raise ValueError("Video and calibration aspect ratios differ.")
+        calibration_quad *= [frame_w / width, frame_h / height]
     first, last = data["frets"]
     count = last - first
     top = data.get("first_string")
@@ -589,7 +602,7 @@ def run(args):
                     t = max(frames / fps, last_time + 1 / fps)
                 last_time = t
                 h, w = frame.shape[:2]
-                if writer is None:
+                if make_overlay and writer is None:
                     writer = cv.VideoWriter(
                         str(movie), cv.VideoWriter_fourcc(*"mp4v"), fps, (w, h)
                     )
@@ -600,14 +613,17 @@ def run(args):
                 )
                 if frames == 0:
                     record["source_checksum"] = checksum
-                if frames < start_frame:
+                # Prefer decoder presentation times over an assumed constant FPS.
+                before_timestamp = start_time is not None and t + 0.5 / fps < start_time
+                if frames < start_frame or before_timestamp:
                     # Keep the original timeline but do not backfill a later
                     # calibration across camera movement or a cut.
                     _, fingers, _ = tracker.update([], None, first, top, t, (w, h))
                     record.update(landmarks=None, fingers=fingers, hand_fret_range=None)
                     out.write(json.dumps(record, allow_nan=False) + "\n")
-                    label(frame, (10, 20), f"{t:.3f}s  before calibration")
-                    writer.write(frame)
+                    if writer is not None:
+                        label(frame, (10, 20), f"{t:.3f}s  before calibration")
+                        writer.write(frame)
                     frames += 1
                     ok, frame = cap.read()
                     continue
@@ -718,11 +734,14 @@ def run(args):
                 candidates += sum("relative_fret" in p for p in predictions.values())
                 strings += sum(p["string"] is not None for p in predictions.values())
                 out.write(json.dumps(record, allow_nan=False) + "\n")
-                overlay(frame, record, model.HAND_CONNECTIONS)
-                writer.write(frame)
+                if writer is not None:
+                    overlay(frame, record, model.HAND_CONNECTIONS)
+                    writer.write(frame)
                 frames += 1
                 ok, frame = cap.read()
-            if frames <= start_frame:
+            if frames <= start_frame or (
+                start_time is not None and last_time + 0.5 / fps < start_time
+            ):
                 raise ValueError("No frame at calibration index.")
         finally:
             cap.release()
@@ -754,6 +773,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--start-frame", type=int, default=0, help="Calibration frame for --pick, zero-based")
     parser.add_argument("--out", type=Path, default=Path("out/vision"))
+    parser.add_argument("--no-overlay", action="store_true", help="Write JSONL without an annotated MP4")
     parser.add_argument(
         "--max-side",
         type=int,

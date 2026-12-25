@@ -28,9 +28,18 @@ class FingeringTests(unittest.TestCase):
         self.assertEqual(dropped[0]['pitch'], 39)
 
     def test_reassign_for_sustained_note(self):
-        notes, dropped = assign([note(46), note(45, .3)])
+        notes, dropped = assign([note(46), note(45, .24)])
         self.assertFalse(dropped)
         self.assertEqual(len({n['string'] for n in notes}), 2)
+
+    def test_ring_out_ends_only_when_the_same_string_is_replayed(self):
+        events = [note(40), note(45, .02), note(42, .25), note(43, .65)]
+        notes, dropped = assign(events)
+        self.assertFalse(dropped)
+        self.assertEqual([(n['string'], n['end']) for n in notes],
+                         [(6, .25), (5, 1), (6, .65), (6, 1)])
+        for n in notes:
+            self.assertEqual(n['candidates'][0], dict(string=n['string'], fret=n['fret']))
 
     def test_capo_uses_relative_frets(self):
         notes, dropped = assign([note(44), note(45), note(83), note(84)], capo=5)
@@ -56,3 +65,15 @@ class FingeringTests(unittest.TestCase):
         self.assertEqual((notes[0]['string'], notes[0]['fret']), (3, 9))
         self.assertTrue(notes[0]['vision_used'])
         self.assertIn({'string': 1, 'fret': 0}, notes[0]['candidates'])
+
+    def test_long_sustain_survives_when_another_string_is_available(self):
+        for p, q in [(46, 45), (52, 54), (64, 65), (60, 62)]:
+            notes, dropped = assign([note(p), note(q, .3)])
+            self.assertFalse(dropped)
+            self.assertEqual(notes[0]['end'], 1)
+            self.assertNotEqual(notes[0]['string'], notes[1]['string'])
+
+    def test_optional_voice_cannot_cut_a_long_sustain(self):
+        notes, dropped = assign([note(40), dict(note(42, .3), recovered=True, confidence=.3)])
+        self.assertEqual(notes[0]['end'], 1)
+        self.assertEqual(dropped[0]['pitch'], 42)

@@ -99,3 +99,27 @@ class VisionWebTests(unittest.TestCase):
         self.assertEqual(rows[0]['mode'], 'unknown')
         self.assertEqual(rows[1]['mode'], 'manual')
         self.assertTrue(all(r['hand_fret_range'] is None for r in rows))
+
+    def test_editor_timestamp_scales_corners_and_skips_overlay(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            video = folder / 'sample.mp4'
+            writer = cv.VideoWriter(str(video), cv.VideoWriter_fourcc(*'mp4v'), 25, (320, 180))
+            for _ in range(4):
+                writer.write(np.full((180, 320, 3), 60, np.uint8))
+            writer.release()
+            config = folder / 'calibration.json'
+            config.write_text(json.dumps(dict(
+                width=640, height=360, auto_orient=True, time_s=.08, frets=[2, 8],
+                corners=[[40, 80], [600, 80], [600, 240], [40, 240]],
+            )))
+            vision.run(SimpleNamespace(
+                video=video, calibration=config, pick=None, no_overlay=True,
+                out=folder / 'analysis',
+            ))
+            self.assertFalse((folder / 'analysis.mp4').exists())
+            frames = [json.loads(row) for row in (folder / 'analysis.jsonl').read_text().splitlines()]
+            self.assertEqual([f['mode'] for f in frames[:3]], ['unknown', 'unknown', 'manual'])
+            self.assertEqual(frames[2]['corners'][0], [20, 40])
+            self.assertEqual(frames[2]['corners'][2], [300, 120])

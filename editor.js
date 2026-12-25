@@ -4,7 +4,10 @@ const $ = id => document.getElementById(id)
 const audio = $('audio')
 const video = $('video')
 const tuning = [64, 59, 55, 50, 45, 40]
+const previewDuration = 1.5
 let clip, notes, current, buttons, stopAt, videoUrl, timingSource
+let synthContext, synthMaster, synthPlayback
+const synthBuffers = new Map()
 const undo = []
 
 function status(id, text = '', error = false) {
@@ -17,80 +20,6 @@ async function check(response) {
   const {detail} = await response.json().catch(() => ({}))
   throw Error(Array.isArray(detail) ? detail.map(d => d.msg).join(' · ') :
     detail || 'Request failed. Check that TabThat is running.')
-}
-
-$('file').onchange = () => {
-  if (clip) {
-    $('capo').value = ''
-    $('vision').value = ''
-  }
-  $('sample').value = $('file').files[0]?.name.match(/^TT-\d{4}/i)?.[0].toUpperCase() || ''
-}
-$('upload').onsubmit = async event => {
-  event.preventDefault()
-  if (undo.length && !confirm('Replace your current draft? Unsaved edits will be lost.')) return
-  const form = new FormData(event.target)
-  form.set('include_audio', 'true')
-  for (const name of ['capo', 'sample_id']) if (!form.get(name)) form.delete(name)
-  if (!form.get('vision').name) form.delete('vision')
-  $('transcribe').disabled = true
-  audio.pause()
-  status('message', 'Transcribing…')
-  try {
-    const response = await check(await fetch('/transcribe', {method: 'POST', body: form}))
-    const {audio_url, ...data} = await response.json()
-    clip = data
-    notes = data.notes.map(n => ({...n}))
-    beforeAdd = null
-    $('review').hidden = !clip.dropped.length
-    $('dropped').replaceChildren(...clip.dropped.map((n, i) =>
-      new Option([time(n.start) + ' s', 'MIDI ' + n.pitch, n.reason].join(' · '), i)))
-    undo.length = 0
-    $('export-id').value = clip.sample_id || ''
-    $('fret').max = 19 - clip.capo
-    $('title').textContent = clip.source_filename
-    $('evidence').textContent = clip.vision_summary || 'Audio only'
-    $('json').textContent = JSON.stringify(clip, null, 2)
-    audio.src = audio_url
-    $('watch').hidden = true
-    video.pause()
-    if (videoUrl) URL.revokeObjectURL(videoUrl)
-    video.removeAttribute('src')
-    if (/\.(mov|mp4)$/i.test(clip.source_filename)) {
-      videoUrl = URL.createObjectURL(form.get('file'))
-      video.src = videoUrl
-    }
-    status('message')
-    $('results').hidden = false
-    render(notes[0])
-  } catch (error) {
-    status('message', error.message, true)
-  } finally {
-    $('transcribe').disabled = false
-  }
-}
-
-// Keep the local video optional. Some browsers cannot decode phone videos.
-video.onloadedmetadata = () => { $('watch').hidden = !video.videoWidth }
-video.onerror = () => { $('watch').hidden = true }
-function syncVideo() {
-  if ($('watch').hidden || !$('watch').open) return video.pause()
-  video.currentTime = audio.currentTime
-  if (audio.paused) video.pause()
-  else video.play().catch(() => { $('watch').hidden = true })
-}
-$('watch').ontoggle = audio.onseeked = audio.onplay = syncVideo
-audio.onpause = () => {
-  stopAt = null
-  video.pause()
-}
-audio.ontimeupdate = () => {
-  if (stopAt && audio.currentTime >= stopAt) audio.pause()
-}
-function listenTo(note) {
-  audio.currentTime = Math.max(0, note.start - .5)
-  stopAt = audio.currentTime + 1.5
-  audio.play().catch(error => status('feedback', error.message, true))
 }
 
 function conflict(note, exclude) {
@@ -146,18 +75,21 @@ function select(note, listen = false) {
   for (const [n, button] of buttons) {
     button.classList.toggle('selected', n === current)
     button.setAttribute('aria-pressed', n === current)
-    button.parentNode.classList.toggle('active', n.column === current?.column)
+    button.classList.toggle('active', n.column === current?.column)
   }
   if (!current) return
   fields(current)
   const score = note.confidence == null ? 'Manual' : 'Model score ' + note.confidence.toFixed(2)
-  $('selection').textContent = [
-    'Note ' + (index + 1) + ' of ' + notes.length, 'MIDI ' + note.pitch, score,
+  const names = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
+  $('selection').textContent = names[note.pitch%12] + (Math.floor(note.pitch/12)-1) +
+    ' · Selected ' + (index+1) + ' of ' + notes.length
+  $('note-detail').textContent = [score,
     note.vision_used ? 'Vision hint used' : '',
+    note.detected_end > note.end ? 'String reused · original end ' + time(note.detected_end) + ' s' : '',
     note.recovered ? 'Possible additional chord tone' : ''
   ].filter(Boolean).join(' · ')
   const button = buttons.get(current)
-  button.scrollIntoView({block: 'nearest', inline: 'nearest'})
+  if (listen || audio.paused) revealRow(button.parentElement)
   if (listen) {
     button.focus({preventScroll: true})
     listenTo(current)
@@ -166,6 +98,7 @@ function select(note, listen = false) {
 
 // Rebuild columns after a change, leaving the original onset times intact.
 function render(note) {
+  pauseTransport()
   resetVerification()
   notes.sort((a, b) => a.start - b.start || a.pitch - b.pitch)
   const columns = []
@@ -178,40 +111,13 @@ function render(note) {
     col[n.string] = n
     n.column = columns.length - 1
   }
-  $('stats').textContent = [
-    'Standard tuning', 'Capo ' + clip.capo, notes.length + ' notes',
-    clip.dropped.length + ' dropped in the first pass', time(clip.duration_s) + ' s'
-  ].join(' · ')
-  buttons = new Map()
-  $('tab').replaceChildren()
-  for (let string = 1; string <= 6; string++) {
-    const row = document.createElement('div')
-    const label = document.createElement('b')
-    label.textContent = 'eBGDAE'[string - 1] + '|'
-    row.append(label)
-    for (const col of columns) {
-      const n = col[string]
-      if (!n) {
-        row.append('---')
-        continue
-      }
-      const button = document.createElement('button')
-      button.textContent = n.fret
-      button.className = 'note' + (lowScore(n) ? ' low' : '')
-      button.title = 'String ' + string + ', fret ' + n.fret + ' at ' + time(n.start) + ' s'
-      button.setAttribute('aria-label', button.title)
-      button.onclick = () => select(n, true)
-      buttons.set(n, button)
-      const cell = document.createElement('span')
-      cell.append(button, '-')
-      row.append(cell)
-    }
-    row.append('|')
-    $('tab').append(row)
-  }
+  $('stats').textContent = [clip.sample_id, 'Standard tuning', 'Capo ' + clip.capo,
+    notes.length+' notes', columns.filter(c=>Object.keys(c).length>2).length+' chords',
+    notes.filter(lowScore).length+' flagged'].filter(Boolean).join('  ·  ')
+  drawScore(columns)
   $('undo').disabled = !undo.length
   select(note)
-  if (!notes.length) status('feedback', 'No notes in this draft. Seek in the audio and use Add at playhead.')
+  if (!notes.length) status('feedback', 'Seek in the recording and use + At playhead to add a note.')
 }
 
 $('prev').onclick = () => select(notes[notes.indexOf(current) - 1], true)
@@ -221,20 +127,13 @@ $('uncertain').onclick = () => {
   select(rest.find(lowScore) || notes.find(lowScore), true)
 }
 $('replay').onclick = () => listenTo(current)
-$('tab').onkeydown = event => {
-  const action = {ArrowLeft: 'prev', ArrowRight: 'next', ' ': 'replay'}[event.key]
-  if (action && !event.altKey && !event.metaKey && !event.ctrlKey) {
-    event.preventDefault()
-    $(action).click()
-  }
-}
-
 let beforeAdd
 function add(note) {
-  if (current) beforeAdd = current
+  if (current || !notes.includes(beforeAdd)) beforeAdd = current
   select(null)
   $('edit').hidden = false
   $('selection').textContent = 'New note'
+  $('note-detail').textContent = ''
   fields(note)
   $('fret').focus()
   $('fret').select()
@@ -243,7 +142,7 @@ function positions(midi) {
   return tuning.map((base, i) => ({string: i + 1, fret: midi - base - clip.capo}))
     .filter(p => p.fret >= 0 && p.fret <= 19 - clip.capo)
 }
-$('hear').onclick = () => listenTo(clip.dropped[$('dropped').value])
+$('hear').onclick = () => listenToOriginal(clip.dropped[$('dropped').value].start)
 $('restore').onclick = () => {
   const n = clip.dropped[$('dropped').value]
   const options = positions(n.pitch)
@@ -261,7 +160,7 @@ function insert(start, end) {
 }
 $('add').onclick = () => insert(current.start, current.end)
 $('insert').onclick = () => {
-  audio.pause()
+  pauseTransport()
   const start = audio.currentTime
   if (start >= clip.duration_s) return status('feedback', 'Move the playhead before the end.', true)
   insert(start, Math.min(clip.duration_s, start + .25))

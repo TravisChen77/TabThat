@@ -30,13 +30,13 @@ def strengths(samples, rate, start):
     spectrum = abs(np.fft.rfft(window * np.hanning(len(window)), n=16384))
     scale = max(spectrum.max(), 1)
 
-    def peak(pitch):
+    def peak(pitch, *, require_peak=True):
         hz = 440 * 2**((pitch - 69) / 12)
         center = round(hz * 16384 / rate)
         radius = max(2, round(center * .018))
         local = spectrum[center-radius:center+radius+1]
         # A slope from a neighboring semitone is not a peak.
-        if local.argmax() in (0, len(local)-1):
+        if require_peak and local.argmax() in (0, len(local)-1):
             return 0.
         return float(local.max()/scale)
 
@@ -47,15 +47,29 @@ def possible_harmonic(note, group, peak):
     """Look for an octave or twelfth with little independent harmonic support."""
     pitch = note['pitch']
     amplitude = peak(pitch)
-    if note['confidence'] >= .5 or peak(pitch+19) >= .12 * amplitude:
+    # A strong third or fourth partial can identify a quiet upper voice
+    # even if a lower string accounts for energy at its fundamental.
+    if note['confidence'] >= .5 or max(peak(pitch+19), peak(pitch+24)) >= .12 * amplitude:
         return False
-    for other in group:
-        if 'reason' in other or other['confidence'] < note['confidence'] + .08:
-            continue
-        interval = pitch - other['pitch']
-        if interval in (12, 19) and amplitude < (.60 if interval == 12 else .32) * peak(other['pitch']):
-            return True
-    return False
+    # The octave of one string can coincide with a third harmonic of
+    # another. Account for both contributions at this frequency only once.
+    partials = {pitch - x['pitch'] for x in group
+                if 'reason' not in x and x['confidence'] >= note['confidence'] + .08}
+    budget = sum(ratio * peak(pitch - semitones)
+                 for semitones, ratio in ((12, .60), (19, .32)) if semitones in partials)
+    return amplitude < budget
+
+
+def missing_root(note, group, peak):
+    """A strong fifth pair can make the model infer an absent lower bass."""
+    pitch = note['pitch']
+    intervals = {x['pitch'] - pitch for x in group
+                 if x['confidence'] >= note['confidence'] + .08}
+    if note['confidence'] >= .4 or not {12, 19} <= intervals:
+        return False
+    # Use the full band, including detuned peaks and spectral slopes, to
+    # avoid hiding a quiet bass when its local maximum is slightly displaced.
+    return peak(pitch, require_peak=False) < .05 * min(peak(pitch+12), peak(pitch+19))
 
 
 def detect(wav, *, refine=True):
@@ -75,9 +89,14 @@ def detect(wav, *, refine=True):
     for n in sorted(notes, key=lambda x: x['pitch']):
         if not 40 <= n['pitch'] <= 83 or n['confidence'] >= .5:
             continue
-        group = [x for x in notes if n['pitch'] - x['pitch'] in (12, 19)
+        group = [x for x in notes if abs(n['pitch'] - x['pitch']) in (12, 19)
                  and abs(x['start'] - n['start']) <= STRUM_S]
-        if group and possible_harmonic(n, group, strengths(samples, rate, n['start'])):
+        if not group:
+            continue
+        peak = strengths(samples, rate, n['start'])
+        if missing_root(n, group, peak):
+            n['reason'] = 'possible subharmonic'
+        elif possible_harmonic(n, group, peak):
             n['reason'] = 'possible harmonic'
 
     # A permissive decode alone produces many extra notes. Require support

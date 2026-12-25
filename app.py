@@ -6,10 +6,11 @@ from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from exports import Performance
+import vision_bridge
 from pipeline import transcribe, render, file_checksum
 
 app = FastAPI()
@@ -20,8 +21,63 @@ def index():
     return FileResponse(Path(__file__).with_name('index.html'))
 
 
+@app.get('/demo/{sample}')
+def demo(sample: Literal['riff', 'scale']):
+    return FileResponse(Path(__file__).parent / 'fixtures' / f'{sample}.wav')
+
+
+# Local review is opt-in. Only serve explicitly chosen samples whose contents
+# still match the configured manifest. No arbitrary client-supplied paths.
+REVIEW_SET = ('TT-0018', 'TT-0006', 'TT-0002', 'TT-0014', 'TT-0022')
+
+
+def review_files():
+    root = os.getenv('TABTHAT_RAW')
+    manifest = os.getenv('TABTHAT_MANIFEST')
+    if not root or not manifest:
+        return {}
+    try:
+        folder = Path(root).expanduser().resolve()
+        if not folder.is_dir():
+            raise ValueError
+        with Path(manifest).expanduser().open(encoding='utf-8-sig', newline='') as stream:
+            rows = csv.DictReader(stream)
+            required = {'Sample ID', 'Original filename', 'Checksum'}
+            if not required.issubset(rows.fieldnames or []):
+                raise ValueError
+            files = {}
+            for row in rows:
+                if row['Sample ID'] not in REVIEW_SET:
+                    continue
+                if not row['Original filename'] or not row['Checksum']:
+                    raise ValueError
+                path = (folder / row['Original filename']).resolve()
+                if path.parent == folder and path.is_file() and path.suffix.lower() in ('.mov', '.mp4'):
+                    files[row['Sample ID']] = (path, row['Checksum'].lower())
+            return files
+    except (OSError, RuntimeError, csv.Error, ValueError) as exc:
+        raise HTTPException(400, 'Check TABTHAT_RAW and TABTHAT_MANIFEST.') from exc
+
+
+@app.get('/api/setup')
+def setup():
+    files = review_files()
+    return dict(vision=vision_bridge.is_available(),
+                samples=[dict(id=s, name=files[s][0].name) for s in REVIEW_SET if s in files])
+
+
+@app.get('/api/review/{sample}')
+def review_file(sample: str, x_tabthat: str = Header('')):
+    if x_tabthat != 'editor':
+        raise HTTPException(403, 'Open the local editor to use the review set.')
+    entry = review_files().get(sample)
+    if not entry or file_checksum(entry[0]) != entry[1]:
+        raise HTTPException(404, 'Original unavailable or checksum mismatch.')
+    return FileResponse(entry[0], headers={'Cache-Control': 'no-store'})
+
+
 @app.get('/{asset}')
-def editor(asset: Literal['editor.css', 'editor.js']):
+def editor(asset: Literal['editor.css', 'editor.js', 'intake.js', 'score.js', 'transport.js']):
     return FileResponse(Path(__file__).with_name(asset))
 
 
@@ -44,7 +100,8 @@ def identify(checksum, filename):
 def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
            sample_id: str | None = Form(None, pattern=r'^TT-[0-9]{4}$'),
            vision: UploadFile | None = None, include_audio: bool = Form(False),
-           saved_hints: bool = Form(False)):
+           saved_hints: bool = Form(False), auto_hints: bool = Form(False),
+           calibration: str | None = Form(None, max_length=4096)):
     with TemporaryDirectory() as folder:
         filename = Path(file.filename or '').name
         source = Path(folder) / ('input' + Path(filename).suffix)
@@ -59,8 +116,12 @@ def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
             checksum = file_checksum(source)
             try:
                 known_id, known_capo = identify(checksum, filename)
-            except (OSError, KeyError, csv.Error, ValueError, AttributeError) as exc:
+            except (OSError, RuntimeError, KeyError, csv.Error, ValueError, AttributeError) as exc:
                 raise ValueError('Check the configured TABTHAT_MANIFEST file.') from exc
+            if calibration and (hints or saved_hints):
+                raise ValueError('Choose either calibration or a saved vision file.')
+            if auto_hints and known_id and not calibration and not hints:
+                saved_hints = (Path('out/vision') / f'{known_id}.jsonl').is_file()
             if saved_hints and hints is None:
                 if not known_id:
                     raise ValueError('Saved vision hints require a match in TABTHAT_MANIFEST.')
@@ -69,7 +130,7 @@ def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
                     raise ValueError('No saved vision for this clip. Uncheck saved hints or attach a JSONL.')
             result = transcribe(source, capo=known_capo if capo is None else capo,
                                 vision_path=hints, include_audio=include_audio,
-                                checksum=checksum)
+                                checksum=checksum, calibration=calibration)
             return dict(result, sample_id=sample_id or known_id, source_filename=filename,
                         source_checksum=checksum, verified=False)
         except ValueError as exc:

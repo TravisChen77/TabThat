@@ -1,4 +1,4 @@
-# Standalone guitar vision prototype
+# Hand-position guidance
 
 Use Python 3.11 in its own environment. MediaPipe Hands includes the pretrained
 model and needs different protobuf dependencies from the audio app. On macOS
@@ -9,7 +9,40 @@ python3.11 -m venv .venv-vision
 source .venv-vision/bin/activate
 python -m pip install -r requirements-vision.txt
 python -m unittest -v vision_tests
-python vision_web.py
+deactivate
+```
+
+## One upload in the editor
+
+Keep the environment at `.venv-vision/` beside `vision.py`. Start the
+[main editor](README.md) from the audio environment. Choose a video,
+set **Fingering guidance** to **Calibrate video** and seek to an early,
+clear view of the fretboard. Enter two wire numbers and mark the four
+corners in the order below. Count physical frets from the nut even with
+a capo. Select **Transcribe**. The browser sends the original recording
+and the four points together.
+
+The editor runs the tracker locally in a separate Python process. It
+matches the selected time against video presentation timestamps and
+rescales the oriented video coordinates. Frames before calibration have
+no direct hint. The worker skips the annotated MP4 and passes temporary
+JSONL to the audio pipeline. Exiting the request removes these files.
+The editor's **Auto** mode can reuse saved hints for a manifest match.
+To retain a visual overlay or hints for later use, use the standalone
+tool below.
+
+On macOS, launching outside a logged-in desktop session can make
+MediaPipe's OpenGL initialization fail even if the environment is
+installed. Only one editor tracking request runs per server process.
+If the worker is busy, unavailable, fails, or exceeds six minutes,
+the editor reports the fallback and returns the audio draft. For
+videos the browser cannot display, use the standalone calibration
+tool and attach its JSONL to the original upload.
+
+## Standalone tracker
+
+```sh
+.venv-vision/bin/python vision_web.py
 ```
 
 Open [TabThat Vision](http://127.0.0.1:8001) and drop a trusted local video
@@ -28,9 +61,11 @@ at a time. It is separate from the audio app.
 ## Command line
 
 ```sh
+source .venv-vision/bin/activate
 python vision.py take.mp4 --pick 3 12 --out out/take
 python vision.py take.mp4 --pick 3 12 --start-frame 40 --out out/later
 python vision.py take.mp4 --calibration out/take.calibration.json --out out/replay
+python vision.py take.mp4 --calibration out/take.calibration.json --out out/hints --no-overlay
 ```
 
 Supply either `--pick` or `--calibration` with a local video. Choose a new output

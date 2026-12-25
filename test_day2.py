@@ -139,3 +139,19 @@ class ExportTests(unittest.TestCase):
             with self.subTest(note=note):
                 self.data['notes'][1] = dict(string=1, fret=0, start=.22, end=.8, pitch=69) | note
                 self.assertEqual(self.export('mid').status_code, 422)
+
+
+class OcclusionTests(unittest.TestCase):
+    def test_isolated_detection_cannot_borrow_support_across_tracking_gap(self):
+        frame = dict(mode='manual', hand_fret_range=dict(
+            absolute=True, low=6, high=9, confidence=.98),
+            wires=[dict(number=x, supported=True) for x in (3, 12)])
+        frames = [dict(frame, time_s=i*.033) for i in range(5)]
+        for i in (1, 3):
+            frames[i]['mode'] = 'unknown'
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'hints.jsonl'
+            path.write_text('\n'.join(map(json.dumps, frames)))
+            notes = [dict(start=.066)]
+            apply_hints(notes, path, 'abc', 1)
+            self.assertNotIn('hand_range', notes[0])

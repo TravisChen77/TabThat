@@ -45,7 +45,7 @@ def file_checksum(source):
         return hashlib.file_digest(stream, 'md5').hexdigest()
 
 
-def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksum=None):
+def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksum=None, calibration=None):
     metadata = dict(capo=capo)
     with TemporaryDirectory() as folder:
         wav = Path(folder) / 'mono.wav'
@@ -57,13 +57,23 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
             metadata['audio_url'] = 'data:audio/wav;base64,' + base64.b64encode(
                 wav.read_bytes()).decode('ascii')
         detected = detect(wav)
-    detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
-    for n in detected:
-        n['end'] = min(n['end'], duration)
-    if vision_path and not checksum:
-        checksum = file_checksum(source)
-    usable = [n for n in detected if 'reason' not in n]
-    metadata['vision_summary'] = apply_hints(usable, vision_path, checksum, duration)
+        detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
+        for n in detected:
+            n['end'] = min(n['end'], duration)
+        if vision_path and not checksum:
+            checksum = file_checksum(source)
+        usable = [n for n in detected if 'reason' not in n]
+        warning = None
+        if calibration:
+            from vision_bridge import analyze_video
+            vision_path, warning = analyze_video(source, calibration, workspace=Path(folder))
+            checksum = checksum or file_checksum(source)
+        try:
+            metadata['vision_summary'] = warning or apply_hints(usable, vision_path, checksum, duration)
+        except ValueError:
+            if not calibration:
+                raise
+            metadata['vision_summary'] = 'Audio only. Could not align vision with this recording.'
     notes, dropped = assign(usable, capo)
     dropped.extend(n for n in detected if 'reason' in n)
     return render(notes, sorted(dropped, key=lambda n: n['start'])) | metadata
