@@ -46,7 +46,7 @@ class VisionBridgeTests(unittest.TestCase):
     @patch('vision_bridge.is_available', return_value=True)
     @patch('vision_bridge.subprocess.run')
     def test_invalid_geometry_and_bad_values(self, launch, _):
-        for change in [dict(frets=[3, 3]), dict(frets=[True, 2]), dict(time_s=-1),
+        for change in [dict(frets=[3, 20]), dict(frets=[3, 3]), dict(frets=[True, 2]), dict(time_s=-1),
                        dict(time_s=float('nan')), dict(first_string=3), dict(width=0),
                        dict(height=80), dict(corners=[None]*4),
                        dict(corners=[[0, 0], [10, 10], [0, 10], [10, 0]])]:

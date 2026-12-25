@@ -17,8 +17,8 @@ a {margin-right: 1rem}
 <input type="file" id="file" accept="video/*,.mov,.mkv" aria-label="Guitar video">
 <button id="run" disabled>Analyze video</button>
 <div>
-<label>First wire <input type="number" min="0" max="35" value="3" id="first"></label>
-<label>Last wire <input type="number" min="1" max="36" value="12" id="last"></label>
+<label>First wire <input type="number" min="0" max="18" value="3" id="first"></label>
+<label>Last wire <input type="number" min="1" max="19" value="12" id="last"></label>
 <button id="undo">Undo</button> <button id="reset">Clear</button>
 <p>The nut is wire 0. Choose two visible wires far apart. A partial neck is fine.</p>
 <div id="selection" hidden>
@@ -46,12 +46,12 @@ const statusText=s=>el('status').textContent=s
 const frets=()=>[el('first').valueAsNumber,el('last').valueAsNumber]
 function refresh(){
  const [a,b]=frets()
- const valid=Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&a<b&&b<=36
+ const valid=Number.isInteger(a)&&Number.isInteger(b)&&a>=0&&a<b&&b<=19
  document.querySelectorAll('button,input').forEach(e=>e.disabled=busy)
  el('run').disabled=busy||!key||!valid||points.length!==4
  el('undo').disabled=el('reset').disabled=busy||!points.length
  const steps=[a+' at low E (thick)',b+' at low E (thick)',b+' at high E (thin)',a+' at high E (thin)']
- el('prompt').textContent=!valid?'Enter two increasing wire numbers from 0 to 36.':!key?'Choose a video first.':points.length===4?'Check the outlined area before analyzing.':(points.length+1)+'/4 · Click the neck edge at wire '+steps[points.length]
+ el('prompt').textContent=!valid?'Enter two increasing wire numbers from 0 to 19.':!key?'Choose a video first.':points.length===4?'Check the outlined area before analyzing.':(points.length+1)+'/4 · Click the neck edge at wire '+steps[points.length]
  if(!key)return
  ctx.drawImage(img,0,0)
  if(!points.length)return

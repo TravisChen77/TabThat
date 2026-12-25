@@ -42,6 +42,39 @@ class PipelineTests(unittest.TestCase):
                             self.assertIn(n['fret'], range(20))
                             self.assertEqual(TUNING[n['string']-1]+n['fret'], pitches[i])
 
+    def test_integrated_calibration(self):
+        import json
+        from unittest.mock import patch
+        from pipeline import first_video_time
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'offset.mp4'
+            subprocess.run([get_ffmpeg_exe(), '-loglevel', 'error', '-itsoffset', '0.3',
+                            '-f', 'lavfi', '-i', 'color=size=320x180:rate=10:duration=1',
+                            '-i', 'fixtures/scale.wav', '-fps_mode', 'passthrough',
+                            '-c:v', 'libx264', str(path)], check=True)
+            self.assertAlmostEqual(first_video_time(path), .3, places=3)
+            calibration = dict(frets=[3, 12], width=320, height=180, time_s=.4,
+                               corners=[[0, 36], [320, 36], [320, 144], [0, 144]])
+            files = {'file': (path.name, path.read_bytes())}
+            data = {'calibration': json.dumps(calibration)}
+            def fake_vision(source, raw, video_offset, workspace):
+                from pipeline import file_checksum
+                self.assertAlmostEqual(video_offset, .3)
+                hints = workspace / 'test.jsonl'
+                hints.write_text(json.dumps(dict(source_checksum=file_checksum(source),time_s=0)))
+                return hints, None
+            with patch('pipeline.analyze_video', side_effect=fake_vision) as run:
+                response = client.post('/transcribe', data=data, files=files)
+                self.assertEqual(response.status_code, 200, response.text)
+                run.assert_called_once()
+                self.assertIn('changed string', response.json()['vision_summary'])
+            response = client.post('/transcribe', data=dict(data, saved_hints='true'), files=files)
+            self.assertEqual(response.status_code, 400)
+            calibration['frets'] = [5, 20]
+            response = client.post('/transcribe', data={'calibration': json.dumps(calibration)}, files=files)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('Audio only', response.json()['vision_summary'])
+
     def test_rejections(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'long.wav'

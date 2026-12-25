@@ -20,7 +20,53 @@ class FingeringTests(unittest.TestCase):
         notes, _ = assign([note(40), note(45, .2)])
         self.assertEqual([n['string'] for n in notes], [6, 5])
         notes, dropped = assign([note(40), note(42, .2)])
+        self.assertFalse(dropped)
+        self.assertEqual([n['end'] for n in notes], [.2, 1])
+
+    def test_replays_and_pause(self):
+        for t in (.249, .25):
+            notes, dropped = assign([note(40), note(42, t)])
+            self.assertFalse(dropped)
+            self.assertEqual(notes[0]['end'], t)
+        notes, _ = assign([note(83), note(64, 10, 11)])
+        self.assertEqual(notes[1]['fret'], 0)
+
+    def test_extreme_chord(self):
+        notes, dropped = assign([note(41), note(83)])
         self.assertEqual((len(notes), len(dropped)), (1, 1))
+
+    def test_hint_preserves_recovered_voice(self):
+        events = [note(40), note(46), dict(note(63), recovered=True, confidence=.3)]
+        guided, _ = assign([dict(n, hand_range=(7, 10.5, .95)) for n in events])
+        self.assertEqual([n['pitch'] for n in guided], [40, 46, 63])
+
+    def test_contact_and_capo(self):
+        notes, _ = assign([dict(note(66), contacts=[(2, 7, .9)])], capo=2)
+        self.assertEqual((notes[0]['string'], notes[0]['fret']), (2, 5))
+        self.assertTrue(notes[0]['vision_changed'])
+
+    def test_repeated_pitch_and_simultaneous_unison(self):
+        events = [dict(note(64, .2*i, .2*i+.5), contacts=[(2, 5, .9)]) for i in range(5)]
+        played, dropped = assign(events)
+        self.assertFalse(dropped)
+        self.assertEqual([(n['string'], n['fret']) for n in played], [(2, 5)] * 5)
+        self.assertEqual([n['end'] for n in played[:-1]], [n['start'] for n in played[1:]])
+        unison, dropped = assign([note(64), note(64)])
+        self.assertFalse(dropped)
+        self.assertEqual(len({n['string'] for n in unison}), 2)
+
+    def test_sustained_scale_in_one_hand_position(self):
+        pitches = [64, 65, 67, 69, 71, 72]
+        events = [dict(note(p, .2*i, .2*i+.5), hand_range=(5, 8.5, .95))
+                  for i, p in enumerate(pitches)]
+        played, dropped = assign(events)
+        self.assertFalse(dropped)
+        self.assertEqual([(n['string'], n['fret']) for n in played],
+                         [(2, 5), (2, 6), (2, 8), (1, 5), (1, 7), (1, 8)])
+
+    def test_ignore_contacts_for_other_pitches(self):
+        played, _ = assign([dict(note(64), contacts=[(2, 6, .9)])])
+        self.assertFalse(played[0]['vision_used'])
 
     def test_low(self):
         notes, dropped = assign([note(39)])

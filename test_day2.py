@@ -85,6 +85,38 @@ class ChordTests(unittest.TestCase):
 
 
 class VisionHintTests(unittest.TestCase):
+    def test_contact_requires_identity_and_consistent_evidence(self):
+        finger = dict(contact='possible', visible=True, fret=7, string=2, confidence=.85)
+        frames = [dict(mode='manual', time_s=i*.033, fingers={'index': finger},
+                       hand_fret_range=dict(absolute=True, low=5, high=8, confidence=.9),
+                       wires=[dict(number=x, supported=True) for x in (5, 6, 7, 10)],
+                       strings=[dict(number=2, supported=True)]) for i in range(3)]
+        with TemporaryDirectory() as tmp:
+            def read(offset=0, onset=.033):
+                path = Path(tmp) / 'contacts.jsonl'
+                path.write_text('\n'.join(map(json.dumps, frames)))
+                note = dict(start=onset)
+                apply_hints([note], path, 'abc', 1, offset)
+                return note
+
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                read()
+            frames[0]['source_checksum'] = 'abc'
+            self.assertEqual(read()['contacts'], [(2, 7, .85)])
+            self.assertNotIn('contacts', read(.3))
+            self.assertEqual(read(.3, .333)['contacts'], [(2, 7, .85)])
+            saved = frames[1].pop('hand_fret_range')
+            self.assertEqual(read()['contacts'], [(2, 7, .85)])
+            self.assertNotIn('hand_range', read())
+            frames[1]['tracking_lost'] = True
+            self.assertNotIn('contacts', read())
+            frames[1]['tracking_lost'] = False
+            frames[1]['hand_fret_range'] = saved
+            frames[0]['fingers'] = frames[2]['fingers'] = {}
+            self.assertNotIn('contacts', read())
+            frames[0]['hand_fret_range']['high'] = 11
+            self.assertNotIn('hand_range', read())
+
     def test_occlusion_and_crops(self):
         r = dict(absolute=True, low=6, high=9, confidence=.9)
         frame = dict(mode='manual', hand_fret_range=r,
@@ -147,6 +179,7 @@ class OcclusionTests(unittest.TestCase):
             absolute=True, low=6, high=9, confidence=.98),
             wires=[dict(number=x, supported=True) for x in (3, 12)])
         frames = [dict(frame, time_s=i*.033) for i in range(5)]
+        frames[0]['source_checksum'] = 'abc'
         for i in (1, 3):
             frames[i]['mode'] = 'unknown'
         with TemporaryDirectory() as tmp:

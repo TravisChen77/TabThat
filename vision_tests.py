@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 import cv2 as cv
 import numpy as np
@@ -69,6 +70,24 @@ class GeometryTests(unittest.TestCase):
 
 
 class VisionWebTests(unittest.TestCase):
+    def test_lost_tracking_never_reuses_stale_corners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            video = folder / 'blank.mp4'
+            out = cv.VideoWriter(str(video), cv.VideoWriter_fourcc(*'mp4v'), 30, (320, 180))
+            for _ in range(8):
+                out.write(np.zeros((180, 320, 3), np.uint8))
+            out.release()
+            calibration = folder / 'calibration.json'
+            calibration.write_text(json.dumps(dict(frets=[2, 7], first_string=6,
+                corners=[[10, 60], [300, 60], [300, 110], [10, 110]])))
+            vision.run(SimpleNamespace(video=video, out=folder/'result', calibration=calibration,
+                                       pick=None, jsonl_only=True))
+            self.assertFalse((folder/'result.mp4').exists())
+            rows = [json.loads(line) for line in (folder/'result.jsonl').read_text().splitlines()]
+            self.assertEqual(len(rows), 8)
+            self.assertTrue(all(r['tracking_lost'] and r['mode'] == 'unknown' for r in rows[1:]))
+
     def test_late_calibration_keeps_unknown_intro_and_video_identity(self):
         # Real detector, decoder, export and transcode. Requires a macOS desktop GL context.
         client = vision_web.app.test_client()

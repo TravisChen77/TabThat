@@ -25,6 +25,16 @@ Use trusted files on localhost. Uploads go to temporary storage. Changes live in
 5. Amber marks model scores below 0.5. These scores are uncalibrated. Use **Next low score**, cycle fingerings, adjust timing or delete a note. Use **+ Chord note** for a missing voice and **+ At playhead** for a missed attack. Check dropped detections when a chord sounds thin. Edits reject same-string overlaps. **Undo** reverses changes.
 6. **Export** downloads the edited ASCII text, MIDI or annotation JSON. The score groups attacks on distinct strings within 55 ms of the first onset. MIDI and JSON preserve individual timings. For JSON, provide an ID like `TT-0002`. Save drafts under `02-annotations/pending/`. Only after checking the entire performance, tick the verification box and save `TT-####.json` under `02-annotations/verified/`. Editing clears verification.
 
+The audio pass selects notes. A second pass uses visual evidence to choose
+strings for those same notes. A changed note shows its audio-only position.
+The editor reports how many placements changed. The counts do not measure
+accuracy. Day 3 batch results describe the original PR before this integration.
+
+During a 55 ms strum, overlapping notes need distinct strings. Later ordinary
+attacks may replace a ringing note, especially for a repeated pitch or a
+supported finger contact. Optional recovered tones cannot cut off a sustain.
+The seven-fret span limit can exclude unconventional chord shapes.
+
 For the original predictions including confidence, alternatives and dropped notes, expand **Original predictions** or call the API.
 
 ```sh

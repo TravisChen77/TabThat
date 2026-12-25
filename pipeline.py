@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 import wave
 
+from vision_bridge import analyze_video
+
 from imageio_ffmpeg import get_ffmpeg_exe
 from detect import detect
 from fingering import assign, STRUM_S
@@ -24,20 +26,24 @@ def extract(source, wav):
         result = subprocess.run([
             get_ffmpeg_exe(), '-nostdin', '-hide_banner', '-protocol_whitelist', 'file',
             '-f', fmt, '-i', str(source), '-map', '0:a:0', '-t', '121',
+            *(['-af', 'aresample=async=1:first_pts=0'] if fmt == 'mov' else []),
             '-ac', '1', '-ar', '22050', '-c:a', 'pcm_s16le', str(wav)
         ], capture_output=True, timeout=45, check=True)
     except subprocess.SubprocessError as exc:
         raise ValueError('Cannot decode audio from this file.') from exc
     duration = re.search(rb'Duration: (\d+):(\d+):([\d.]+)', result.stderr)
+    container_duration = 0
     if duration and fmt == 'mov':
         h, m, s = map(float, duration.groups())
-        if h*3600 + m*60 + s > 120:
+        container_duration = h*3600 + m*60 + s
+        if container_duration > 120:
             raise ValueError('Maximum duration is two minutes.')
     with wave.open(str(wav)) as audio:
         if audio.getnframes() > 120 * audio.getframerate():
             raise ValueError('Maximum duration is two minutes.')
         if not audio.getnframes():
             raise ValueError('Empty audio.')
+    return container_duration
 
 
 def file_checksum(source):
@@ -45,11 +51,28 @@ def file_checksum(source):
         return hashlib.file_digest(stream, 'md5').hexdigest()
 
 
-def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksum=None, calibration=None):
+def first_video_time(source):
+    # Same FFmpeg container-relative origin as the extracted audio.
+    try:
+        probe = subprocess.run([
+            get_ffmpeg_exe(), '-nostdin', '-hide_banner', '-protocol_whitelist', 'file',
+            '-f', 'mov', '-i', str(source), '-map', '0:v:0', '-frames:v', '1',
+            '-vf', 'showinfo', '-f', 'null', '-'
+        ], capture_output=True, timeout=30, check=True)
+        match = re.search(rb'pts_time:\s*([^ ]+)', probe.stderr)
+        if match:
+            return max(0., float(match[1]))
+    except subprocess.SubprocessError:
+        pass
+    raise ValueError('Cannot determine video timing. Try audio only.')
+
+
+def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksum=None,
+               calibration=None):
     metadata = dict(capo=capo)
     with TemporaryDirectory() as folder:
         wav = Path(folder) / 'mono.wav'
-        extract(source, wav)
+        container_duration = extract(source, wav)
         with wave.open(str(wav)) as audio:
             duration = audio.getnframes() / audio.getframerate()
         metadata['duration_s'] = duration
@@ -57,24 +80,33 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
             metadata['audio_url'] = 'data:audio/wav;base64,' + base64.b64encode(
                 wav.read_bytes()).decode('ascii')
         detected = detect(wav)
-        detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
-        for n in detected:
-            n['end'] = min(n['end'], duration)
-        if vision_path and not checksum:
-            checksum = file_checksum(source)
-        usable = [n for n in detected if 'reason' not in n]
+    detected = [n for n in detected if 0 <= n['start'] < min(duration, n['end'])]
+    for n in detected:
+        n['end'] = min(n['end'], duration)
+    usable = [n for n in detected if 'reason' not in n]
+    with TemporaryDirectory() as folder:
         warning = None
-        if calibration:
-            from vision_bridge import analyze_video
-            vision_path, warning = analyze_video(source, calibration, workspace=Path(folder))
-            checksum = checksum or file_checksum(source)
+        offset = 0.
         try:
-            metadata['vision_summary'] = warning or apply_hints(usable, vision_path, checksum, duration)
+            if (calibration or vision_path) and source.suffix.lower() in ('.mov', '.mp4'):
+                offset = first_video_time(source)
+            if calibration:
+                vision_path, warning = analyze_video(
+                    source, calibration, video_offset=offset, workspace=Path(folder))
+            if vision_path and not checksum:
+                checksum = file_checksum(source)
+            metadata['vision_summary'] = warning or apply_hints(
+                usable, vision_path, checksum, max(duration, container_duration), offset)
         except ValueError:
             if not calibration:
                 raise
+            vision_path = None
             metadata['vision_summary'] = 'Audio only. Could not align vision with this recording.'
     notes, dropped = assign(usable, capo)
+    if vision_path:
+        used = sum(n['vision_used'] for n in notes)
+        changed = sum(n.get('vision_changed', False) for n in notes)
+        metadata['vision_summary'] += f' {used} played notes had hints. {changed} changed string vs audio alone.'
     dropped.extend(n for n in detected if 'reason' in n)
     return render(notes, sorted(dropped, key=lambda n: n['start'])) | metadata
 

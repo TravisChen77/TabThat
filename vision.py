@@ -196,6 +196,7 @@ def estimate_fret_range(points, in_frame, board, first, index_speed):
     last_wire = first_wire + len(xs) - 1
     lower_limit, upper_limit = first_wire - 3, last_wire + 3
 
+    estimates = []
     for fallback, tip in enumerate(TIPS.values()):
         finger = slice(tip - 3, tip + 1)
         landmarks = points[finger][in_frame[finger]]
@@ -232,14 +233,19 @@ def estimate_fret_range(points, in_frame, board, first, index_speed):
         high = min(high, upper_limit, MAX_FRET)
         if low > high:
             continue
-        return dict(
-            low=low,
-            high=high,
-            center=None if low is None or high is None else (low + high) / 2,
-            confidence=confidence,
-            absolute=first is not None,
-        )
-    return None
+        estimates.append((low, high, confidence))
+    if not estimates:
+        return None
+    # Prefer a cluster of agreeing fingers over an isolated landmark.
+    center = np.median([a for a, _, _ in estimates])
+    cluster = [row for row in estimates if abs(row[0] - center) <= 2]
+    if not cluster:
+        return None
+    weights = [w for _, _, w in cluster]
+    low, high = np.average([pair[:2] for pair in cluster], axis=0, weights=weights)
+    confidence = max(weights) * len(cluster) / len(estimates)
+    return dict(low=float(low), high=float(high), center=float((low + high) / 2),
+                confidence=float(confidence), absolute=first is not None)
 
 
 def neck_crop(quad, width, height):
@@ -272,7 +278,10 @@ class Fingers:
 
             def cost(hand):
                 uv = project(board[0], hand[list(TIPS.values())])
-                return np.median(np.linalg.norm((uv - [W / 2, H / 2]) / [W, H], axis=1))
+                score = np.median(np.linalg.norm((uv - [W / 2, H / 2]) / [W, H], axis=1))
+                if self.previous is not None and t - self.last <= .15:
+                    score += min(.5, np.linalg.norm(hand[0] - self.previous[0]) / 250)
+                return score
 
             if board is not None:
                 points = min(hands, key=cost)
@@ -508,7 +517,7 @@ def run(args):
         raise ValueError("Cannot read video or frame rate")
     prefix = str(args.out)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    make_overlay = not getattr(args, "no_overlay", False)
+    make_overlay = not (getattr(args, "no_overlay", False) or getattr(args, "jsonl_only", False))
     movie = Path(prefix + ".mp4")
     saved = Path(prefix + ".calibration.json")
     outputs = [Path(prefix + ".jsonl")] + ([movie] if make_overlay else [])
@@ -543,8 +552,8 @@ def run(args):
     prev = writer = None
     prev_hands = ()
     if args.pick:
-        if not 0 <= args.pick[0] < args.pick[1] <= 36:
-            raise ValueError("Pick two increasing wire numbers from 0 to 36")
+        if not 0 <= args.pick[0] < args.pick[1] <= MAX_FRET:
+            raise ValueError("Pick two increasing wire numbers from 0 to 19")
         if start_frame:
             cap.set(cv.CAP_PROP_POS_FRAMES, start_frame)
             ok, selection = cap.read()
@@ -572,7 +581,7 @@ def run(args):
         or not cv.isContourConvex(calibration_quad)
         or (calibration_quad < 0).any()
         or (calibration_quad > [frame_w, frame_h]).any()
-        or not 0 <= first < last <= 36
+        or not 0 <= first < last <= MAX_FRET
         or top not in (None, 1, 6)
     ):
         raise ValueError("Invalid calibration")
@@ -631,15 +640,21 @@ def run(args):
                 tracked = False
                 if prev is not None:
                     updated = motion(prev, gray, quad, prev_hands)
+                    # Always match from the last trusted image. After a gap,
+                    # require wire and string evidence before resuming.
+                    if updated is not None and lost:
+                        check, _ = geometry(gray, updated, count)
+                        if not anchored(check) or sum(check[4]) < 3:
+                            updated = None
                     if updated is None:
                         lost += 1
-                        if lost > 4:
-                            quad, lost = calibration_quad, 0
-                            wire_history.clear()
+                        wire_history.clear()
                     else:
                         quad, lost = updated, 0
                         tracked = True
-                prev = gray
+                if not lost:
+                    prev = gray
+                record["tracking_lost"] = bool(lost)
                 hand_frame = frame
                 offset_x = offset_y = 0
                 crop_w, crop_h = w, h
@@ -666,7 +681,8 @@ def run(args):
                     )
                     for hand in result.multi_hand_landmarks or []
                 ]
-                prev_hands = hands
+                if not lost:
+                    prev_hands = hands
                 board = None
                 if not lost:
                     board, observed = geometry(gray, quad, count, hands)
@@ -696,6 +712,8 @@ def run(args):
                     mat, xs, matched, rows, found = board
                     if anchored(board):
                         wire_history.append(xs)
+                    else:
+                        wire_history.clear()
                     if wire_history:
                         xs = np.median(np.stack(wire_history), axis=0)
                         board = mat, xs, matched, rows, found
@@ -773,7 +791,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--start-frame", type=int, default=0, help="Calibration frame for --pick, zero-based")
     parser.add_argument("--out", type=Path, default=Path("out/vision"))
-    parser.add_argument("--no-overlay", action="store_true", help="Write JSONL without an annotated MP4")
+    parser.add_argument("--no-overlay", "--jsonl-only", action="store_true", help="Write JSONL without an annotated MP4")
     parser.add_argument(
         "--max-side",
         type=int,

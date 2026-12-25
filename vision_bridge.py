@@ -27,7 +27,7 @@ def _calibration(raw):
     first, last = data['frets']
     top = data.get('first_string', 6)
     if not (all(type(v) is int for v in (w, h, first, last, top))
-            and w > 0 and h > 0 and 0 <= first < last <= 36 and top in (1, 6)
+            and w > 0 and h > 0 and 0 <= first < last <= 19 and top in (1, 6)
             and type(t) in (int, float) and 0 <= t <= 120):
         raise ValueError
     corners = data['corners']
@@ -49,7 +49,7 @@ def _calibration(raw):
                 first_string=top, auto_orient=True)
 
 
-def analyze_video(source: Path, calibration: str, *, workspace: Path | None = None
+def analyze_video(source: Path, calibration: str, *, video_offset=0., workspace: Path | None = None
                   ) -> tuple[Path | None, str | None]:
     """Process a validated upload in its request TemporaryDirectory.
 
@@ -62,6 +62,7 @@ def analyze_video(source: Path, calibration: str, *, workspace: Path | None = No
         return None, 'Audio only. Install the optional vision environment in VISION.md.'
     try:
         data = _calibration(calibration)
+        data['time_s'] = max(0., data['time_s'] - video_offset)
     except (KeyError, TypeError, ValueError, RecursionError):
         return None, 'Audio only. Check the wire numbers and four calibration points.'
     if not _worker.acquire(blocking=False):

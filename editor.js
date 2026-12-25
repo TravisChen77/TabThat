@@ -84,7 +84,9 @@ function select(note, listen = false) {
   $('selection').textContent = names[note.pitch%12] + (Math.floor(note.pitch/12)-1) +
     ' · Selected ' + (index+1) + ' of ' + notes.length
   $('note-detail').textContent = [score,
-    note.vision_used ? 'Vision hint used' : '',
+    note.vision_changed ? 'Vision changed placement from string ' + note.audio_position.string +
+      ', fret ' + note.audio_position.fret : '',
+    note.vision_used ? note.vision_evidence : '',
     note.detected_end > note.end ? 'String reused · original end ' + time(note.detected_end) + ' s' : '',
     note.recovered ? 'Possible additional chord tone' : ''
   ].filter(Boolean).join(' · ')
@@ -189,7 +191,7 @@ $('cycle').onclick = () => {
   const next = alternatives(current)[0]
   const candidates = current.candidates.filter(p => p.string !== current.string)
   candidates.push({string: current.string, fret: current.fret})
-  change({...current, ...next, candidates, vision_used: false})
+  change({...current, ...next, candidates, vision_changed: false, vision_used: false})
 }
 $('edit').onsubmit = event => {
   event.preventDefault()
