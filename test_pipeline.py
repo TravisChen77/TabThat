@@ -36,17 +36,20 @@ class PipelineTests(unittest.TestCase):
                          fingers={name: dict(visible=True, contact='possible', fret=fret,
                                              string=string, confidence=.86)
                                   for name, string, fret in [('index', 3, 6), ('middle', 4, 7), ('ring', 2, 7)]})
-            trace = '\n'.join(json.dumps(dict(frame, time_s=i/30)) for i in range(30))
-            response = client.post('/transcribe', files={
-                'file': (wav.name, wav.read_bytes()), 'vision': ('limits.jsonl', trace.encode())})
-            self.assertEqual(response.status_code, 200)
-            data = response.json()
-            self.assertEqual([line[2] for line in data['tab'].splitlines()], list('-767--'))
-            self.assertEqual(data['vision_counts']['range_limited'], 3)
-            self.assertEqual(data['vision_counts']['range_conflicts'], 2)
-            self.assertEqual(sorted(n['pitch'] for n in data['dropped'] if n.get('range_conflict')),
-                             [50, 54])
-            self.assertIn('Review dropped detections', data['vision_summary'])
+            for score in (.93, .65):
+                if score == .65:
+                    frame['hand_fret_range'].update(method='fingertips', confidence=score)
+                trace = '\n'.join(json.dumps(dict(frame, time_s=i/30)) for i in range(30))
+                response = client.post('/transcribe', files={
+                    'file': (wav.name, wav.read_bytes()), 'vision': ('limits.jsonl', trace.encode())})
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertEqual([line[2] for line in data['tab'].splitlines()], list('-767--'))
+                self.assertEqual(data['vision_counts']['range_limited'], 3)
+                self.assertEqual(data['vision_counts']['range_conflicts'], 2)
+                self.assertEqual(sorted(n['pitch'] for n in data['dropped'] if n.get('range_conflict')),
+                                 [50, 54])
+                self.assertIn('Review dropped detections', data['vision_summary'])
 
     def test_synthetic_uploads(self):
         with TemporaryDirectory() as folder:

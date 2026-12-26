@@ -19,6 +19,44 @@ def frame(t, fret):
 
 
 class PositionTests(unittest.TestCase):
+    def test_use_the_span_visible_at_the_attack_even_if_the_next_frame_is_closer(self):
+        from fingering import physical_bounds
+
+        rows = []
+        for i in range(7):
+            low = 6 if i < 4 else 10
+            row = frame(i/30, low)
+            row['hand_fret_range'] = dict(method='fingertips', absolute=True, confidence=.65,
+                                          low=low, high=low+2)
+            rows.append(row)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'span.jsonl'
+            for lost, expected in [(False, (6, 8)), (True, None)]:
+                rows[3]['tracking_lost'] = lost
+                path.write_text('\n'.join(map(json.dumps, rows)))
+                note = dict(start=.129, end=.3, pitch=62, confidence=.9)
+                apply_hints([note], path, 'abc', 1)
+                self.assertEqual(physical_bounds(note), expected)
+
+    def test_two_observed_frames_constrain_a_strum_without_string_evidence(self):
+        for score in [.5, .65, .9]:
+            rows = [dict(time_s=i/30, mode='manual', source_checksum='abc',
+                         wires=[dict(number=j, supported=True) for j in range(13)],
+                         hand_fret_range=dict(method='fingertips', low=6, high=8,
+                                              confidence=score, absolute=True) if i in (15, 16) else None)
+                    for i in range(10, 21)]
+            notes = [dict(start=.5+i*.01, end=.8, pitch=p, confidence=.9)
+                     for i, p in enumerate((50, 54, 57, 61, 66))]
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/'span.jsonl'
+                path.write_text('\n'.join(map(json.dumps, rows)))
+                apply_hints(notes, path, 'abc', 1)
+            played, review = assign(notes)
+            self.assertEqual(len(played), 3)
+            self.assertTrue(all(n['physical_bounds'] == (6, 8) for n in played + review))
+            self.assertTrue(all(n['fret'] in (0, 6, 7, 8) for n in played))
+            self.assertTrue(all(n['range_conflict'] for n in review))
+
     def test_partial_view_cannot_tighten_direct_tip_span(self):
         from fingering import physical_bounds
 
@@ -42,13 +80,18 @@ class PositionTests(unittest.TestCase):
             self.assertTrue(note['contact_details'])
             return physical_bounds(note)
 
-        self.assertIsNone(read())
+        # The full measured span persists even if just frets 6 and 7 have
+        # individually supported contacts. Confidence cannot remove fret 8.
+        self.assertEqual(read(), (6, 8))
         for i in [4, 5]:
             rows[i]['hand_fret_range']['confidence'] = .9
-        self.assertIsNone(read())
+        self.assertEqual(read(), (6, 8))
         rows[6]['hand_fret_range']['confidence'] = .9
         self.assertEqual(read(), (6, 8))
         rows[5]['hand_fret_range']['confidence'] = .65
+        self.assertEqual(read(), (6, 8))
+        for i in [4, 6]:
+            rows[i]['hand_fret_range'] = None
         self.assertIsNone(read())
 
     def test_persistent_physical_tips_narrow_a_wider_hand_estimate(self):

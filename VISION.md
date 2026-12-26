@@ -44,7 +44,9 @@ tool and attach its JSONL to the original upload.
 
 ## How hints reach the score
 
-**Physical fret limits.** At each attack, an accepted measured hand range with a score of at least 0.85 restricts fretted notes to the whole physical frets inside its endpoints. Two or more fingertips on distinct frets can narrow that interval when each agrees with the onset for at least three frames and a majority of the nearby stable observations. Without a strong hand range, those fingertip bounds require repeated contact evidence. A single tip, a broad position inferred across a gap or a weak hand estimate alone cannot impose a limit.
+**Physical fret limits.** Once the tracker confirms a span, every fretted note in the strum must fit within it. Confidence helps rank the legal choices. A partially visible but repeated span of 6–8 still rules out physical frets 2, 4 and 5. An isolated tip or a hand center inferred across a gap cannot establish limits.
+
+The solver groups notes within 55 ms of the first attack. It uses the common interval of compatible measurements so one missing frame cannot leave a chord tone unrestricted. If spans are disjoint, each measured note retains its own interval and an unmeasured voice uses the nearest measurement in that strum. The next attack is evaluated independently. A note already ringing can keep its original placement when the hand moves.
 
 The solver checks the physical fret by adding the capo to the tab fret. An open string needs no fretting finger and stays eligible. For example, with a capo at 2 and physical limits 6–8, fretted choices are 4–6 in the tab. A pitch without a legal position or a voice that cannot fit the chord goes to **Review dropped detections** with its original timing and pitch. Automatic articulations and **Cycle fingering** respect the limit. A manual edit can override it.
 
@@ -193,10 +195,14 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   yields a weak cue. Two distinct supported endpoints score 0.9. A span
   over seven frets, a missing hand or an unanchored board yields no range.
   These scores are heuristics. They do not measure the probability of contact.
-- A direct span must agree at the attack and in at least three strong frames
-  forming a majority of the nearby range observations before it can constrain
-  the tab. The solver avoids narrowing this span a second time from a partial
-  view. Older hand estimates can still be narrowed by repeated fingertip evidence.
+- For a direct span, the importer uses the frame visible at the attack and
+  checks an adjacent frame for two distinct frets with each endpoint within
+  one fret. It keeps the observed endpoints even when only some fingertips
+  have individual contact evidence. A lost frame breaks this check.
+- Older palm estimates must pass a stability check across the attack.
+  Repeated fingertip measurements can narrow those estimates or supply
+  limits when a palm estimate is missing. Two distinct fret positions must
+  persist for at least three frames and a majority of nearby observations.
 
 ## Tracking
 
@@ -288,7 +294,7 @@ individual frame predictions.
 With checksum-matched tracking, choose **Show tracking** beside **Video**.
 New tracking files draw fingertips for the index, middle, ring and pinky
 (I, M, R, P) and shade the current hand span. Green indicates support and
-amber indicates uncertainty. A question mark flags a tentative fret.
+amber indicates partial evidence. A repeated amber span can still set a limit. A question mark flags a tentative fret.
 The readout below the video distinguishes the current physical span from the
 limit applied at the attack. Onset contacts and tab frets are relative to
 the capo. A hovering finger can appear over a fret without pressing it.

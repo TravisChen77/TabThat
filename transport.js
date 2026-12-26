@@ -205,17 +205,22 @@ function showTracking(t) {
     const fret = pose ? tip[2] : Math.round(tip)
     return finger[0].toUpperCase()+' '+(fret ?? '—')+(pose && fret && !tip[3] ? '?' : '')
   })
-  const span = pose?.span ? '\nHand span  '+pose.span.join('–')+
-    (pose.confidence < .85 ? ' · tentative' : '') : ''
+  const span = pose?.span ? '\nHand span  '+(pose.span[0] === pose.span[1]
+    ? pose.span[0]+' · one visible fret' : pose.span.join('–')+
+      (pose.confidence < .85 ? ' · partial evidence' : '')) : ''
   const active = notes.filter(n => n.start <= t && t < n.end)
+  const review = clip.dropped.filter(n => n.range_conflict && n.start <= t && t < n.end)
   const contacts = active.filter(n => n.vision_contact).map(n => tabPosition(n.vision_contact))
-  const limits = [...new Set(active.filter(n => n.physical_bounds).map(n => n.physical_bounds.join('–')))]
+  const limits = [...new Set([...active, ...review].filter(n => n.physical_bounds)
+    .map(n => n.physical_bounds.join('–')))]
   const tabFrets = active.map(tabPosition)
   const position = active.find(n => n.position)?.position
   const state = position?.shift ? ' · Shift '+position.shift : position?.held ? ' · Bridged gap' : ''
   const relative = clip.capo ? ' (capo '+clip.capo+')' : ''
   label.textContent = 'Physical frets  ' + (tips.join('   ') || 'unavailable') + span +
-    (limits.length ? '\nEnforced at onset  ' + limits.join(' / ') : '') +
+    (limits.length ? '\nEnforced at onset  ' + limits.join(' / ') :
+      active.length ? '\nEnforced at onset  No confirmed span' : '') +
+    (review.length ? '\nSent to review  ' + review.length : '') +
     '\nOnset contacts'+relative+'  ' + (contacts.join(' / ') || '—') +
     '\nTab'+relative+'  ' + (tabFrets.join(' / ') || '—') + state
 }

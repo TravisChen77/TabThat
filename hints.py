@@ -6,7 +6,7 @@ from math import ceil, floor, isfinite, log2
 from statistics import median
 from typing import NamedTuple
 
-from fingering import MAX_CHORD_SPAN, MIN_RANGE_CONFIDENCE
+from fingering import MAX_CHORD_SPAN
 from timing import attacks, same_attack
 
 # Independent of musical strumming speed. A long hole must not count as
@@ -171,6 +171,44 @@ def tip_position(times, samples, t, period=1/30, *, bounds=(-float('inf'), float
         if len(set(persistent)) >= 2 and max(persistent) - min(persistent) <= MAX_CHORD_SPAN:
             position['bounds'] = (min(persistent), max(persistent))
     return position
+
+
+def onset_range(times, ranges, direct_spans, index, start, end, gap_limit):
+    """Validate a measured hand span independently of pressed-string contacts."""
+    current = ranges[index]
+    if not current:
+        return None
+    if index in direct_spans:
+        # Confirm both ends against a neighboring frame. Small changes in a
+        # visible edge must not replace the actual span with a median shape.
+        for i in (index-1, index+1):
+            if not start <= i < end or abs(times[i]-times[index]) > gap_limit:
+                continue
+            other = ranges[i]
+            if not other or i not in direct_spans:
+                continue
+            if current[0] < current[1] and other[0] == other[1]:
+                continue
+            if max(abs(current[j]-other[j]) for j in (0, 1)) <= 1:
+                return current
+        return None
+
+    # Older traces estimated the palm. Require a contiguous, stable run.
+    left = right = index
+    while left > start and times[left] - times[left-1] <= gap_limit and ranges[left-1]:
+        left -= 1
+    while right+1 < end and times[right+1] - times[right] <= gap_limit and ranges[right+1]:
+        right += 1
+    valid = ranges[left:right+1]
+    if len(valid) < 2 or 2*len(valid) < end-start:
+        return None
+    lows, highs, weights = zip(*valid)
+    if max(lows)-min(lows) > 2 or max(highs)-min(highs) > 2:
+        return None
+    if current[2] < .55 and (len(valid) < 4 or max(lows)-min(lows) > 1 or not left < index < right):
+        return None
+    weight = min(median(weights), current[2], .65 if len(valid) == 2 else 1.)
+    return median(lows), median(highs), weight
 
 
 def onset_contacts(times, samples, t, nearest, start, end, gap_limit):
@@ -346,7 +384,14 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
         nearest = nearest_frame(times, t)
         # The new worker measures the entire tip span directly. Deriving a
         # second limit from just the clear fingers can drop a hidden endpoint.
-        direct = nearest in direct_spans
+        at_frame = nearest
+        # The overlay shows the last presented frame. A closer, upcoming
+        # frame may already show the next hand position.
+        if (nearest and times[nearest] > t+.0001
+                and (nearest in direct_spans or nearest-1 in direct_spans)
+                and t-times[nearest-1] <= MAX_NEAREST):
+            at_frame = nearest-1
+        direct = at_frame in direct_spans or nearest in direct_spans
         position = tip_position(times, samples, t, period, bounds=bounds, infer_bounds=not direct)
         if position:
             c = position['center']
@@ -360,41 +405,13 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
         if nearest is None or abs(times[nearest] - t) > MAX_NEAREST:
             distant += int(not position)
             continue
-        if not ranges[nearest] and not samples[nearest]:
+        if not ranges[at_frame] and not samples[nearest]:
             unsupported += int(not position)
             continue
         start, end = bisect_left(times, t-before), bisect_left(times, t+after)
-        # The palm range and fingertip contacts can fail independently.
-        def run(supported):
-            if not supported(nearest):
-                return []
-            left = right = nearest
-            while left > start and times[left] - times[left-1] <= gap_limit and supported(left-1):
-                left -= 1
-            while right+1 < end and times[right+1] - times[right] <= gap_limit and supported(right+1):
-                right += 1
-            size = right - left + 1
-            return range(left, right+1) if size >= 2 and 2 * size >= end-start else []
-
-        indices = run(lambda i: ranges[i])
-        valid = [ranges[i] for i in indices]
-        use_range = bool(valid) and all(max(edge) - min(edge) <= 2
-                                        for edge in list(zip(*valid))[:2])
-        if use_range and ranges[nearest][2] < .55:
-            spread = max(x[0] for x in valid) - min(x[0] for x in valid)
-            use_range = len(valid) >= 4 and spread <= 1 and indices[0] < nearest < indices[-1]
-        if use_range:
-            low, high, weight = map(median, zip(*valid))
-            # A median across the attack must not promote a weak transition
-            # frame to a constraint or invent limits between two hand shapes.
-            current = ranges[nearest]
-            if direct:
-                agree = sum(r[:2] == current[:2] and r[2] >= MIN_RANGE_CONFIDENCE for r in valid)
-                if agree < 3 or 2*agree <= len(valid):
-                    weight = min(weight, .65)
-            if len(valid) == 2 or (ceil(low), floor(high)) != (ceil(current[0]), floor(current[1])):
-                weight = min(weight, .65)
-            n['hand_range'] = (low, high, min(weight, current[2]))
+        hand = onset_range(times, ranges, direct_spans, at_frame, start, end, gap_limit)
+        if hand:
+            n['hand_range'] = hand
         stable = onset_contacts(times, samples, t, nearest, max(start, bisect_left(times, bounds[0])),
                                 min(end, bisect_left(times, bounds[1])), gap_limit)
         n['contact_details'] = stable
@@ -407,7 +424,7 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
             if position and not position['held']:
                 position['contacts'] = [(c['fret'], c['string']) for c in stable]
         if not position:
-            if stable or use_range:
+            if stable or hand:
                 count += 1
             else:
                 unstable += 1

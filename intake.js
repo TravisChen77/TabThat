@@ -149,7 +149,8 @@ $('upload').onsubmit = async e => {
     const {audio_url, ...data} = await response.json()
     clip = data
     $('tracking').hidden = blank || !/\.(mov|mp4)$/i.test(source.name) ||
-      !(clip.tip_trace?.length || clip.tracking_trace?.length || clip.notes.some(n => n.vision_contact))
+      !(clip.tip_trace?.length || clip.tracking_trace?.length || clip.notes.some(n => n.vision_contact ||
+        n.physical_bounds) || clip.dropped.some(n => n.range_conflict))
     $('tracking').setAttribute('aria-pressed', 'false')
     $('tracking-layer').hidden = $('tracking-label').hidden = true
     notes = blank ? [] : data.notes.map(n=>({...n}))

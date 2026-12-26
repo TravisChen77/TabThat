@@ -317,7 +317,7 @@ def check_vision_evidence(page, folder):
                     '-c:v', 'libx264', '-c:a', 'aac', str(path)], check=True)
     trace = path.with_suffix('.jsonl')
     frame = dict(mode='manual', source_checksum=file_checksum(path), frame_size=[320, 180],
-                 hand_fret_range=dict(low=6, high=8, confidence=.95, absolute=True),
+                 hand_fret_range=dict(method='fingertips', low=6, high=8, confidence=.65, absolute=True),
                  wires=[dict(number=i, supported=True, line=[[20*i, 40], [20*i, 100]])
                         for i in range(13)],
                  strings=[dict(number=2, supported=True)],
@@ -346,7 +346,7 @@ def check_vision_evidence(page, folder):
     overlay = page.inner_text('#tracking-label')
     assert 'I 7' in overlay and 'Onset contacts (capo 2)  S2 fret 5' in overlay, overlay
     assert 'Enforced at onset  6–8' in overlay, overlay
-    assert 'Hand span  6–8' in overlay, overlay
+    assert 'Hand span  6–8 · partial evidence' in overlay, overlay
     alpha = """() => {
         const c = document.querySelector('#tracking-layer')
         return c.getContext('2d').getImageData(c.width*130/320,c.height*80/180,1,1).data[3]

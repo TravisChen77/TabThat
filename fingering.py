@@ -11,7 +11,6 @@ TUNING = (64, 59, 55, 50, 45, 40)
 # Conservative upper bound for ordinary simultaneous fretted positions.
 MAX_CHORD_SPAN = 7
 MAX_FRET = 19
-MIN_RANGE_CONFIDENCE = .85
 # Natural harmonic touch fret -> semitones above the capoed open string.
 HARMONIC_INTERVALS = {5: 24, 7: 19, 12: 12}
 
@@ -37,10 +36,10 @@ def choices(pitch, capo):
 
 
 def physical_bounds(note):
-    """Inclusive wire numbers at this attack, independent of the capo."""
+    """A measured span limits placement. Its score only ranks legal options."""
     hand = note.get('hand_range')
     measured = None
-    if hand and not note.get('inferred_range') and hand[2] >= MIN_RANGE_CONFIDENCE:
+    if hand and not note.get('inferred_range') and hand[0] < hand[1]:
         low, high = ceil(hand[0]), floor(hand[1])
         if 0 <= low <= high <= MAX_FRET:
             measured = (low, high)
@@ -49,9 +48,34 @@ def physical_bounds(note):
     if tips and not position.get('held'):
         if measured and measured[0] <= tips[0] <= tips[1] <= measured[1]:
             return tips
-        if not measured and note.get('contact_details'):
+        if not measured:
+            # A stable span can be measured without identifying a pressed string.
             return tips
     return measured
+
+
+def constrain_strums(events):
+    """Share a measured position within one strum, never across attacks."""
+    for group in attacks(events):
+        measured = []
+        for note in group:
+            bounds = physical_bounds(note)
+            if bounds:
+                note['physical_bounds'] = bounds
+                measured.append(note)
+        if not measured:
+            continue
+        # Every assigned fret must satisfy its own observation. Small changes
+        # in the visible span during a strum leave a common playable interval.
+        low = max(n['physical_bounds'][0] for n in measured)
+        high = min(n['physical_bounds'][1] for n in measured)
+        for note in group:
+            if low <= high:
+                note['physical_bounds'] = (low, high)
+            elif not note.get('physical_bounds'):
+                # Disjoint observations can accompany a quick position shift.
+                nearest = min(measured, key=lambda n: abs(n['start'] - note['start']))
+                note['physical_bounds'] = nearest['physical_bounds']
 
 
 def fret_allowed(note, fret, capo):
@@ -360,12 +384,12 @@ def _assign(events, capo, sustain, audio_reference):
         )} for n in baseline)
     # Keep the audio pass independent. A constrained attack can free a
     # string for a pitch excluded by the original voicing.
+    events = [dict(n) for n in events]
+    constrain_strums(events)
     retained, excluded = [], []
     for original in baseline + dropped:
         event = dict(events[original['_index']], _audio_end=original['end'])
-        bounds = physical_bounds(event)
-        if bounds:
-            event['physical_bounds'] = bounds
+        bounds = event.get('physical_bounds')
         if 'reason' in original and not (bounds and original['reason'] == 'string or stretch conflict'):
             if bounds:
                 original['physical_bounds'] = bounds
@@ -378,9 +402,9 @@ def _assign(events, capo, sustain, audio_reference):
             original['contact_status'] = event['contact_status']
         if event.get('ambiguous_contact'):
             original['ambiguous_contact'] = True
-    if not any(n.get('hand_range') or n.get('contacts') or n.get('position') for n in retained):
-        return baseline, dropped
     constrained = any(n.get('physical_bounds') for n in retained)
+    if not constrained and not any(n.get('hand_range') or n.get('contacts') or n.get('position') for n in retained):
+        return baseline, dropped
     guided, missing = _solve(retained, capo, True, sustain, allow_review=constrained)
     if missing and not constrained:
         return baseline, dropped
@@ -397,7 +421,7 @@ def _assign(events, capo, sustain, audio_reference):
                         or (n['pitch'], c['fret']) not in placed]
             if n['contacts'] and not contacts:
                 n['contact_status'] = 'Contact supports the other unison'
-                n['vision_used'] = bool(n.get('hand_range') or n.get('position'))
+                n['vision_used'] = bool(n.get('physical_bounds') or n.get('hand_range') or n.get('position'))
             if contacts:
                 n['vision_contacts'] = contacts
             if n.get('hand_range'):
@@ -499,8 +523,8 @@ def _solve(events, capo, guided, sustain=None, *, allow_review=False):
                 next_onset[i+1] = note['start']
                 damped.add(i+1)
             next_onset[string] = note['start']
-            played.append(dict(note, string=string, fret=fret, end=end,
-                               vision_used=guided and bool(note.get('hand_range') or note.get('contacts') or note.get('position'))))
+            evidence = note.get('physical_bounds') or note.get('hand_range') or note.get('contacts') or note.get('position')
+            played.append(dict(note, string=string, fret=fret, end=end, vision_used=guided and bool(evidence)))
         else:
             if not choices(note['pitch'], capo):
                 reason = 'out of range'
