@@ -280,6 +280,33 @@ def check_alternatives(page, path):
     assert page.is_disabled('#cycle')
 
 
+def check_fret_calibration(page):
+    page.select_option('#guidance', 'manual')
+    page.wait_for_selector('#frame')
+    page.fill('#first', '0')
+    assert '1 to 19' in page.inner_text('#cal-info')
+    page.fill('#first', '6')
+    page.fill('#last', '8')
+    canvas = page.locator('#frame')
+    box = canvas.bounding_box()
+    points = [(.24, .3), (.73, .32), (.72, .7), (.25, .68)]
+    for (x, y), prompt in zip(points, ['thick E string at the center of fret 6',
+                                        'thick E string at the center of fret 8',
+                                        'thin E string at the center of fret 8',
+                                        'thin E string at the center of fret 6']):
+        assert prompt in page.inner_text('#cal-info')
+        canvas.click(position={'x': x*box['width'], 'y': y*box['height']})
+    assert 'Check that each number' in page.inner_text('#cal-info')
+    grid = page.evaluate('fretCalibration.grid(points, fretNumbers())')
+    assert len(grid['labels']) == 3 and len(grid['lines']) == 4
+    assert grid['lines'][0][0][0] < 320*.24 and grid['lines'][-1][0][0] > 320*.73
+    assert page.evaluate('fretCalibration.payload(points, fretNumbers()).calibration_mode') == 'fret_centers'
+    page.click('#undo-point')
+    assert 'Point 4 of 4' in page.inner_text('#cal-info')
+    page.click('#clear')
+    assert 'Point 1 of 4' in page.inner_text('#cal-info')
+
+
 def check_vision_evidence(page, folder):
     """A physical fret 7 contact is fret 5 in the tab with capo 2."""
     wav = folder / 'contact.wav'
@@ -289,16 +316,21 @@ def check_vision_evidence(page, folder):
                     '-f', 'lavfi', '-i', 'color=size=320x180:rate=30:duration=1.1',
                     '-c:v', 'libx264', '-c:a', 'aac', str(path)], check=True)
     trace = path.with_suffix('.jsonl')
-    frame = dict(mode='manual', source_checksum=file_checksum(path),
+    frame = dict(mode='manual', source_checksum=file_checksum(path), frame_size=[320, 180],
                  hand_fret_range=dict(low=6, high=8, confidence=.95, absolute=True),
-                 wires=[dict(number=i, supported=True) for i in range(13)],
+                 wires=[dict(number=i, supported=True, line=[[20*i, 40], [20*i, 100]])
+                        for i in range(13)],
                  strings=[dict(number=2, supported=True)],
                  fingers=dict(index=dict(visible=True, fret=7, string=2, contact='possible',
                                          confidence=.86, fret_confidence=.89,
+                                         xy=[130, 80], physical_fret=7, range_supported=True,
                                          uv=[.63, .755], fret_position=6.55)))
-    trace.write_text('\n'.join(json.dumps(dict(frame, time_s=i/30)) for i in range(33)))
+    trace.write_text('\n'.join(json.dumps(dict(frame, time_s=i/30, tracking_lost=i==28))
+                               for i in range(33)))
     page.click('#new')
     page.set_input_files('#file', path)
+    if page.evaluate('availability'):
+        check_fret_calibration(page)
     page.fill('#capo', '2')
     page.select_option('#guidance', 'attach')
     page.set_input_files('#vision', trace)
@@ -314,6 +346,16 @@ def check_vision_evidence(page, folder):
     overlay = page.inner_text('#tracking-label')
     assert 'I 7' in overlay and 'Onset contacts (capo 2)  S2 fret 5' in overlay, overlay
     assert 'Enforced at onset  6–8' in overlay, overlay
+    assert 'Hand span  6–8' in overlay, overlay
+    alpha = """() => {
+        const c = document.querySelector('#tracking-layer')
+        return c.getContext('2d').getImageData(c.width*130/320,c.height*80/180,1,1).data[3]
+    }"""
+    assert page.evaluate(alpha) == 255
+    page.evaluate('seekTo(.94)')
+    assert 'unavailable' in page.inner_text('#tracking-label')
+    assert page.evaluate(alpha) == 0
+    page.evaluate('seekTo(.42)')
     page.click('#cycle')
     assert page.input_value('#fret') == '0'
     assert 'String 3' not in page.inner_text('#choices')

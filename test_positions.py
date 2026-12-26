@@ -19,6 +19,38 @@ def frame(t, fret):
 
 
 class PositionTests(unittest.TestCase):
+    def test_partial_view_cannot_tighten_direct_tip_span(self):
+        from fingering import physical_bounds
+
+        rows = []
+        for i in range(11):
+            row = frame(.5+(i-5)/30, 6)
+            for finger in row['fingers'].values():
+                finger.update(contact='possible', physical_fret=finger['fret'], range_supported=True)
+            row['fingers']['pinky'] = dict(visible=True, uv=[.55, .5], physical_fret=8,
+                                          range_supported=False, contact='unknown')
+            row['hand_fret_range'] = dict(method='fingertips', low=6, high=8,
+                                          confidence=.65, absolute=True)
+            rows.append(row)
+
+        def read():
+            note = dict(start=.5, end=.8, pitch=62, confidence=.9)
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/'tips.jsonl'
+                path.write_text('\n'.join(map(json.dumps, rows)))
+                apply_hints([note], path, 'abc', 1)
+            self.assertTrue(note['contact_details'])
+            return physical_bounds(note)
+
+        self.assertIsNone(read())
+        for i in [4, 5]:
+            rows[i]['hand_fret_range']['confidence'] = .9
+        self.assertIsNone(read())
+        rows[6]['hand_fret_range']['confidence'] = .9
+        self.assertEqual(read(), (6, 8))
+        rows[5]['hand_fret_range']['confidence'] = .65
+        self.assertIsNone(read())
+
     def test_persistent_physical_tips_narrow_a_wider_hand_estimate(self):
         rows = []
         for i in range(11):

@@ -17,10 +17,10 @@ deactivate
 Keep the environment at `.venv-vision/` beside `vision.py`. Start the
 [main editor](README.md) from the audio environment. Choose a video,
 set **Fingering & technique guidance** to **Calibrate video** and seek to an early,
-clear view of the fretboard. Enter two wire numbers from 0 to 19 and mark the four
-corners in the order below. Count physical frets from the nut even with
-a capo. Select **Transcribe**. The browser sends the original recording
-and the four points together.
+clear view of the fretboard. Choose two physical frets from 1 to 19.
+Follow the four prompts below. Check the numbered preview, then select
+**Transcribe**. The browser sends the original recording and the four points
+together.
 
 The editor runs the tracker locally in a separate Python process. It
 matches the selected time against video presentation timestamps and
@@ -66,7 +66,7 @@ The inspector separates direct contact evidence from hand-only guidance. An ambe
 
 Open [TabThat Vision](http://127.0.0.1:8001) and drop a trusted local video
 under 512 MB onto the page. Pick the earliest frame where two numbered fret
-wires are clearly visible. The slider lets you skip an obscured introduction.
+spaces are clearly visible. The slider lets you skip an obscured introduction.
 Enter the two numbers and click four points as prompted. Select Analyze video and keep the page
 open during processing. Play or scrub the silent preview, then download the
 MP4, JSONL and calibration JSON before leaving the page. Reuse that JSON with
@@ -110,18 +110,30 @@ Audio provides pitch and timing, including when no visual evidence survives.
 
 Manual calibration is required for every video.
 
-Use the actual numbers of two visible wires as far apart as practical. The nut
-is wire 0. Neither end of the neck needs to be in view. In the browser or with
-`--pick 3 12` on the command line, click the neck edges in this order.
+Choose two visible frets as far apart as practical. Fret 1 is the first space
+after the nut. Count from the nut even with a capo. Neither end of the neck
+needs to be in view. For each point click on the indicated string halfway
+between the two metal strips that bound the fret. For example, for frets 3
+through 12 in the browser or with `--pick 3 12`, click in this order.
 
-1. Wire 3 at the thick low E edge
-2. Wire 12 at the thick low E edge
-3. Wire 12 at the thin high E edge
-4. Wire 3 at the thin high E edge
+1. Thick low E at the center of fret 3
+2. Thick low E at the center of fret 12
+3. Thin high E at the center of fret 12
+4. Thin high E at the center of fret 3
 
-In the command-line picker, press U to undo, Enter to save and process, or
-Escape to cancel. A crossed quadrilateral resets the clicks. This example
-covers frets 4 through 12.
+Both selections are included. The browser previews numbers inside the fret
+spaces. Check that the lines coincide with the metal strips and undo a point
+if needed. In the command-line picker, press U to undo, Enter to accept or
+Escape to cancel. A crossed quadrilateral resets the clicks.
+
+The tracker maps the centers to an equal-tempered fretboard under perspective.
+It expands the two ends to the boundaries of the selected frets and allows a
+small margin beyond the E strings. The worker still detects metal strips as
+landmarks to refine the fret positions. Saved calibrations with
+`"calibration_mode":"fret_centers"` use the new clicks. Untagged files
+retain their original wire numbering and corner coordinates, including wire 0.
+Regenerate predictions to apply the new tracker to an older calibration.
+
 The browser serves the full-resolution selected frame. The browser and CLI
 save calibration corners in original video pixels, along with `start_frame`
 and `auto_orient`. New calibrations request display rotation from OpenCV so
@@ -132,7 +144,7 @@ when you change the processing size. For headless use supply JSON in
 original pixel coordinates, for example
 
 ```json
-{"corners":[[100,120],[800,90],[810,220],[105,230]],"frets":[3,12],"first_string":6,"start_frame":0,"auto_orient":true}
+{"calibration_mode":"fret_centers","corners":[[100,120],[800,90],[810,220],[105,230]],"frets":[3,12],"first_string":6,"start_frame":0,"auto_orient":true}
 ```
 
 The first edge can instead be high E if first_string is 1. Omit first_string
@@ -141,7 +153,8 @@ to leave string identity unknown. Assumes six strings and equal temperament.
 ## Reading exports
 
 - Processing caps the video's long side at 1280 pixels by default. The
-  annotated MP4 and JSONL pixel coordinates use the processing resolution.
+  annotated MP4 and JSONL pixel coordinates use the processing resolution,
+  recorded as `frame_size` in width, height order.
   On the command line, use `--max-side` to set another limit or
   `--max-side 0` to use the original resolution.
 - The silent MP4 outlines the tracked fretboard in green and lightly shades
@@ -171,32 +184,26 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   and string lines. Older traces still load using their existing scores
   and normalized coordinates. A resting or hovering finger can look pressed.
   The tool cannot infer sounding notes, open strings or barre coverage.
-- `hand_fret_range` projects each finger into fractional frets and rejects
-  outliers more than two frets from its median. Each finger estimates a
-  3.5-fret range starting half a fret below its lowest retained point, shifted
-  down by zero to three frets from index to pinky. Estimates within two frets
-  of the median start are averaged by confidence. Disagreement lowers confidence.
-- Ranges are clipped to frets 0–19 and to within three frets of
-  the calibrated end wires. `center` is the midpoint after clipping.
-  Fingers entirely beyond that zone or far from the neck are skipped.
-  Hand ranges and contact estimates need at least two observed wire
-  anchors separated by a quarter of the calibrated wire count. Precise
-  contact also requires support for at least one adjacent wire.
-- Range confidence starts with the fraction of the four landmarks retained
-  and falls as their spread exceeds 1.5 frets. Each fallback step multiplies
-  confidence by 0.85. Extrapolation confidence decreases linearly to half
-  at three frets beyond a calibrated end wire. When available, index
-  fingertip speed above the contact threshold multiplies confidence by 0.7.
-  `absolute` is true for calibrated numbers and false for offsets from
-  the first wire. The range is independent of contact detection and is
-  `null` when geometry is missing, all fingers have fewer than two usable
-  points, or a two-sided range has no playable overlap.
+- `physical_fret` is the space containing the fingertip when the raw and
+  smoothed landmarks agree. The tip can be visible without a contact.
+  `range_supported` requires a settled tip away from the fret boundaries,
+  at least one neighboring wire and observed anchors on both sides.
+- `hand_fret_range` with `method` set to `fingertips` spans the lowest and
+  highest observed fingertip frets. An isolated tip or an uncertain endpoint
+  yields a weak cue. Two distinct supported endpoints score 0.9. A span
+  over seven frets, a missing hand or an unanchored board yields no range.
+  These scores are heuristics. They do not measure the probability of contact.
+- A direct span must agree at the attack and in at least three strong frames
+  forming a majority of the nearby range observations before it can constrain
+  the tab. The solver avoids narrowing this span a second time from a partial
+  view. Older hand estimates can still be narrowed by repeated fingertip evidence.
 
 ## Tracking
 
 Optical flow tracks points inside the fretboard quadrilateral. A padded mask
 around the previous frame's hand landmarks excludes the moving hand from point
-selection. OpenCV's `findHomography` uses RANSAC to estimate the perspective
+selection. Tracked points must return within 1.5 pixels of their starting
+locations when followed backward. OpenCV's `findHomography` uses RANSAC to estimate the perspective
 change and update the quadrilateral. The tracker rejects invalid shapes and
 area changes over 25% in one frame. It withholds geometry during tracking gaps
 and retries from the last tracked frame. Resuming requires separated wire
@@ -219,9 +226,12 @@ MediaPipe runs on the quadrilateral's bounding box. Each edge is padded by
 the larger of 20% of that dimension or 1.3 times the greatest neck width
 at either end, clipped to the frame. This includes more of the palm on
 horizontal necks. Smaller crops are upscaled to 900 pixels on the longer side.
-Landmarks map back to full-frame coordinates before a One Euro filter smooths
-each coordinate. Smoothing retains its history across gaps of up to 150 ms.
-Missing frames have no interpolated landmarks.
+The tracker ranks hands by fingertips over the neck, finger direction,
+spread and palm continuity relative to the moving guitar. It abstains when
+two hands score equally. A One Euro filter smooths the selected landmarks.
+A missing hand, an identity change, a tracking gap over 150 ms or a loss
+of board anchors resets contact history. Speed is measured in local fret
+widths along the neck and board heights across it.
 
 The projected hand hull and out-of-frame image regions are masked before
 detecting wire and string edges. Fret wires use detected peaks within 40% of
@@ -276,10 +286,13 @@ individual frame predictions.
 ## Checking position changes
 
 With checksum-matched tracking, choose **Show tracking** beside **Video**.
-The overlay shows estimated physical frets for the index, middle, ring and
-pinky (I, M, R, P), plus the sounding tab on each string. Tab frets are
-relative to the capo. The fingers can hover. A displayed number alone
-does not establish contact.
+New tracking files draw fingertips for the index, middle, ring and pinky
+(I, M, R, P) and shade the current hand span. Green indicates support and
+amber indicates uncertainty. A question mark flags a tentative fret.
+The readout below the video distinguishes the current physical span from the
+limit applied at the attack. Onset contacts and tab frets are relative to
+the capo. A hovering finger can appear over a fret without pressing it.
+Older tracking files without frame dimensions retain the text readout.
 
 The solver uses a cluster of visible tips on a calibrated board even when
 palm tracking is weak. Repeated contact from the same finger carries more

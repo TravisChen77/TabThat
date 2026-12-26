@@ -47,6 +47,32 @@ class TechniqueTests(unittest.TestCase):
     def save(self, audio):
         write(self.wav, RATE, (22000*audio).astype('int16'))
 
+    def test_moving_tip_can_confirm_a_bend_without_forcing_a_fret(self):
+        from fingering import physical_bounds
+        from hints import apply_hints
+        from techniques import _fingers, _gesture
+
+        rows = list(frames(0, .6, lambda t: (6.55, 2 + np.clip((t-.2)*5, 0, 1))))
+        for row in rows:
+            row.update(source_checksum='abc', hand_fret_range=dict(
+                method='fingertips', low=7, high=7, absolute=True, confidence=.5))
+            row['fingers']['ring'].update(physical_fret=7, fret_position=6.55,
+                                          range_supported=False, contact='unknown')
+        path = self.wav.with_suffix('.jsonl')
+
+        def gesture():
+            path.write_text('\n'.join(map(json.dumps, rows)))
+            notes = [dict(start=.2, end=.55, pitch=66, confidence=.9)]
+            observations = []
+            apply_hints(notes, path, 'abc', 1, observations=observations)
+            self.assertIsNone(physical_bounds(notes[0]))
+            self.assertFalse(notes[0].get('contacts'))
+            return _gesture(_fingers(observations), 'bend', 7, 2, .2, .4)
+
+        self.assertEqual(gesture(), 1)
+        rows[9]['tracking_lost'] = True
+        self.assertEqual(gesture(), 0)
+
     def test_audio_legato_and_harmonics_do_not_rewrite_supported_frets(self):
         for pitches, contacts, suggestion in [
             ((67, 69), ((2, 8), (1, 5)), 'hammer_on'),

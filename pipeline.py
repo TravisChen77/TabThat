@@ -87,7 +87,7 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
         for n in detected:
             n['end'] = min(n['end'], duration)
         usable = [n for n in detected if 'reason' not in n]
-        observations, trace = [], []
+        observations, trace, tracking = [], [], []
         warning = None
         offset = 0.
         try:
@@ -100,10 +100,14 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
                 checksum = file_checksum(source)
             metadata['vision_summary'] = warning or apply_hints(
                 usable, vision_path, checksum, max(duration, container_duration), offset,
-                observations=observations, trace=trace if include_audio else None)
+                observations=observations, trace=trace if include_audio else None,
+                tracking=tracking if include_audio else None)
             if trace:
                 metadata['tip_trace'] = trace
-                period = frame_period([t for t, _ in trace])
+            if any(frame for _, frame in tracking):
+                metadata['tracking_trace'] = tracking
+            if trace or tracking:
+                period = frame_period([t for t, _ in tracking or trace])
                 metadata['tip_display_s'] = min(MAX_FRAME_GAP, max(.06, period * 1.05))
         except MissingChecksum:
             vision_path = None

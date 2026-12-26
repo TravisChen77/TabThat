@@ -15,6 +15,154 @@ import vision_web
 
 
 class GeometryTests(unittest.TestCase):
+    def track_hand(self, tracker, frame, *shapes, pan=0, matches=None):
+        xs = vision.grid(12)
+        board = (np.array([[1., 0., -pan], [0., 1., 0.], [0., 0., 1.]]),
+                 xs, matches or [True]*13, vision.STRING_ROWS, [True]*6)
+        hands = []
+        for shape in shapes:
+            center = np.mean([xs[f] for f in shape if f]) + pan
+            hand = np.tile(np.float32([center, 165]), (21, 1))
+            for j, (tip, fret) in enumerate(zip(vision.TIPS.values(), shape)):
+                if fret:
+                    x, y = xs[fret-1:fret+1].mean() + pan, vision.STRING_ROWS[j+1]
+                    hand[tip-2:tip] = [x, y+22]
+                    hand[tip] = [x, y]
+            hands.append(hand)
+        return tracker.update(hands, board, 0, 6, frame/30, (1350, 250))
+
+    def test_follows_fretting_hand_through_camera_motion_and_detector_reordering(self):
+        tracker = vision.Fingers()
+        fretting, picking = (1, 1, 2, 3), (5, 5, 5, 5)
+        self.track_hand(tracker, 0, picking, fretting)
+        for i in range(1, 6):
+            order = (fretting, picking) if i % 2 else (picking, fretting)
+            _, fingers, region = self.track_hand(tracker, i, *order, pan=60*i)
+            self.assertEqual([f['fret'] for f in fingers.values()], list(fretting))
+            self.assertEqual((region['low'], region['high']), (1, 3))
+        # Without history, equally plausible hands must not yield a guess.
+        pts, _, region = self.track_hand(vision.Fingers(), 0, fretting, (8, 9, 10, 11))
+        self.assertIsNone(pts)
+        self.assertIsNone(region)
+
+    def test_actual_finger_span_and_no_lock_during_shift_or_after_loss(self):
+        tracker = vision.Fingers()
+        for i, shape in enumerate([(6, 6, 7, 8)]*3 + [(9, 10, 11, 12)]*2):
+            _, fingers, region = self.track_hand(tracker, i, shape)
+            self.assertEqual((region['low'], region['high']), (min(shape), max(shape)))
+            if i in (0, 3):
+                self.assertLess(region['confidence'], .85)
+                self.assertTrue(all(f['contact'] == 'unknown' for f in fingers.values()))
+            else:
+                self.assertGreaterEqual(region['confidence'], .85)
+        self.assertIsNone(self.track_hand(tracker, 5)[2])
+        _, fingers, region = self.track_hand(tracker, 6, (9, 10, 11, 12))
+        self.assertLess(region['confidence'], .85)
+        self.assertTrue(all(not f['range_supported'] for f in fingers.values()))
+
+    def test_lone_tip_and_hidden_endpoint_cannot_create_a_strong_range(self):
+        for shape, hidden in [((6, None, None, None), ()), ((6, 6, 7, 8), (7, 8))]:
+            tracker = vision.Fingers()
+            for i in range(4):
+                _, _, region = self.track_hand(tracker, i, shape,
+                    matches=[j not in hidden for j in range(13)])
+            self.assertLess(region['confidence'], .85)
+
+    def test_measured_6_to_8_reaches_the_tab_and_the_video_at_the_same_time(self):
+        from fingering import assign
+        from hints import apply_hints
+
+        tracker = vision.Fingers()
+        rows = []
+        for i in range(12):
+            _, fingers, hand = self.track_hand(tracker, i, (6, 6, 7, 8))
+            rows.append(dict(time_s=i/30, source_checksum='abc', mode='manual',
+                frame_size=[1350, 250], fingers=fingers, hand_fret_range=hand,
+                wires=[dict(number=j, supported=True, line=[[x, 0], [x, 120]])
+                       for j, x in enumerate(vision.grid(12))],
+                strings=[dict(number=j, supported=True) for j in range(1, 7)]))
+        notes = [dict(start=.5, end=.8, pitch=62, confidence=.9)]
+        tracking = []
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'hand.jsonl'
+            path.write_text('\n'.join(map(json.dumps, rows)))
+            apply_hints(notes, path, 'abc', 1, offset=.3, tracking=tracking)
+        self.assertEqual(tracking[6][0], .5)
+        pose = tracking[6][1]
+        self.assertEqual(pose['span'], [6, 8])
+        self.assertEqual(pose['tips']['ring'][2], 7)
+        self.assertAlmostEqual(pose['band'][0][0], vision.grid(12)[5]/1350, places=4)
+        self.assertAlmostEqual(pose['band'][1][0], vision.grid(12)[8]/1350, places=4)
+        for capo in [0, 2]:
+            played, dropped = assign(notes, capo)
+            self.assertFalse(dropped)
+            self.assertEqual(played[0]['physical_bounds'], (6, 8))
+            self.assertEqual((played[0]['string'], played[0]['fret']), (3, 7-capo))
+
+    def test_fret_center_calibration_includes_both_end_spaces_under_perspective(self):
+        quad = np.float32([[80, 170], [985, 80], [961, 230], [75, 270]])
+        for first, last in [(1, 19), (3, 12), (6, 8), (18, 19)]:
+            xs = vision.grid(last - first + 1)
+            left, right = xs[:2].mean(), xs[-2:].mean()
+            for corners in (quad, quad[[1, 0, 3, 2]]):
+                transform = cv.getPerspectiveTransform(vision.RECT, corners)
+                clicks = vision.project(transform, [[left, 9], [right, 9], [right, 111], [left, 111]])
+                start, count, expanded = vision.calibration_board(
+                    dict(frets=[first, last], calibration_mode='fret_centers'), clicks)
+                self.assertEqual((start, start+count), (first-1, last))
+                np.testing.assert_allclose(expanded, corners, atol=.001)
+        start, count, legacy = vision.calibration_board(dict(frets=[3, 12]), quad)
+        self.assertEqual((start, count), (3, 9))
+        np.testing.assert_array_equal(legacy, quad)
+
+    def test_both_e_strings_and_outer_frets_are_measured(self):
+        gray = np.full((260, 1100), 35, np.uint8)
+        xs = vision.grid(10) + 100
+        for x in xs:
+            cv.line(gray, (round(x), 50), (round(x), 190), 205, 2)
+        for y in range(60, 181, 24):
+            cv.line(gray, (90, y), (1010, y), 230, 1)
+        a, b = xs[:2].mean(), xs[-2:].mean()
+        first, count, quad = vision.calibration_board(
+            dict(frets=[3, 12], calibration_mode='fret_centers'),
+            np.float32([[a, 60], [b, 60], [b, 180], [a, 180]]))
+        board, _ = vision.geometry(gray, quad, count)
+        self.assertTrue(all(board[2]))
+        self.assertTrue(all(board[4]))
+        for x, expected in [(a, 3), (b, 12)]:
+            for string, y in enumerate(range(60, 181, 24)):
+                hand = np.tile(np.float32([x, y+20]), (21, 1))
+                hand[8] = [x, y]
+                tracker = vision.Fingers()
+                for t in [0, .033]:
+                    _, fingers, _ = tracker.update([hand], board, first, 6, t, (1100, 260))
+                tip = fingers['index']
+                self.assertEqual((tip['fret'], tip['string']), (expected, 6-string))
+
+    def test_camera_motion_with_an_occluding_hand(self):
+        image = np.full((340, 1240), 30, np.uint8)
+        image[99:241, 128:1067] = np.random.default_rng(2).integers(
+            61, 80, size=(142, 939), dtype=np.uint8)
+        for x in vision.grid(12)+150:
+            cv.line(image, (round(x), 100), (round(x), 240), 210, 2)
+        for y in vision.STRING_ROWS+110:
+            cv.line(image, (135, round(y)), (1065, round(y)), 230, 1)
+        initial = vision.RECT + np.float32([150, 110])
+        hand = np.float32([[520, 142], [650, 148], [710, 288], [506, 270]])
+        quad = initial.copy()
+        for i in range(12):
+            affine = cv.getRotationMatrix2D((600, 170), .3*i, 1+.003*i)
+            affine[:, 2] += [3*i, i]
+            mat = np.vstack([affine, [0, 0, 1]])
+            current = cv.warpAffine(image, affine, (1240, 340))
+            moving = vision.project(mat, hand + np.float32([4*i, 0]))
+            cv.fillConvexPoly(current, np.int32(moving), 113)
+            if i:
+                quad = vision.motion(previous, current, quad, [occlusion])
+                self.assertIsNotNone(quad)
+                np.testing.assert_allclose(quad, vision.project(mat, initial), atol=2)
+            previous, occlusion = current, moving
+
     def test_small_neck_crop_includes_palm_and_respects_edge(self):
         corners = np.float32([[0, 175], [650, 175], [650, 275], [0, 275]])
         x, y, end_x, end_y = vision.neck_crop(corners, 700, 500)
@@ -137,16 +285,23 @@ class VisionWebTests(unittest.TestCase):
         self.assertAlmostEqual(float(frame.mean()), 120, delta=10)
         self.assertEqual(client.get(f'/frame/{key}/3').status_code, 404)
         data = {'corners': [[10, 60], [300, 60], [300, 110], [10, 110]],
-                'frets': [2, 7], 'start_frame': 1}
+                'frets': [2, 7], 'start_frame': 1, 'calibration_mode': 'fret_centers'}
+        for invalid in [dict(frets=[0, 7]), dict(calibration_mode='unknown')]:
+            bad = client.post(f'/analyze/{key}', json=data | invalid, headers=headers)
+            self.assertEqual(bad.status_code, 400)
         response = client.post(f'/analyze/{key}', json=data, headers=headers)
         self.assertEqual(response.status_code, 200, response.data)
         result = response.json['id']
+        with client.get(f'/files/{result}/calibration.json') as download:
+            self.assertEqual(json.loads(download.data)['calibration_mode'], 'fret_centers')
         with client.get(f'/files/{result}/predictions.jsonl') as download:
             rows = [json.loads(line) for line in download.data.splitlines()]
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0]['source_checksum'], hashlib.md5(clip).hexdigest())
         self.assertEqual(rows[0]['mode'], 'unknown')
         self.assertEqual(rows[1]['mode'], 'manual')
+        self.assertEqual(rows[1]['frame_size'], [320, 180])
+        self.assertEqual([w['number'] for w in rows[1]['wires']], list(range(1, 8)))
         self.assertTrue(all(r['hand_fret_range'] is None for r in rows))
 
     def test_editor_timestamp_scales_corners_and_skips_overlay(self):

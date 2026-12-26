@@ -49,7 +49,10 @@ def _fingers(frames):
     tracks = defaultdict(list)
     period = frame_period([float(f['time_s']) for f in frames])
     for frame in frames:
-        if not _range(frame):
+        # A moving tip is weak evidence of a fixed hand span, but its path
+        # can still confirm a gesture on a board with four observed wires.
+        direct = (frame.get('hand_fret_range') or {}).get('method') == 'fingertips'
+        if not _range(frame, allow_marginal=direct):
             continue
         wires = frame['wires']
         strings = frame.get('strings') or []
@@ -74,6 +77,8 @@ def _fingers(frames):
                 continue
             fret = first - 12 * log2(1 - span*u)
             measured = finger.get('fret_position')
+            if direct and measured is None:
+                continue
             if type(measured) in (int, float) and first <= measured <= last:
                 fret = measured
             # vision.py searches six string rows between 9 and 111 of 120 px.

@@ -21,6 +21,16 @@ class VisionBridgeTests(unittest.TestCase):
     def request(self, **changes):
         return vision_bridge.analyze_video(self.source, json.dumps(self.data | changes))
 
+    def test_preserves_center_clicks_and_accepts_zero_only_for_legacy_wires(self):
+        data = self.data | dict(calibration_mode='fret_centers', frets=[1, 19])
+        validated = vision_bridge._calibration(json.dumps(data))
+        self.assertEqual(validated, data | dict(first_string=6, auto_orient=True))
+        legacy = self.data | dict(frets=[0, 19])
+        self.assertEqual(vision_bridge._calibration(json.dumps(legacy))['frets'], [0, 19])
+        for invalid in [data | dict(frets=[0, 19]), data | dict(calibration_mode='other')]:
+            with self.assertRaises(ValueError):
+                vision_bridge._calibration(json.dumps(invalid))
+
     @patch('vision_bridge.is_available', return_value=True)
     def test_validated_parameters_and_private_output(self, _):
         def worker(command, **kwargs):
