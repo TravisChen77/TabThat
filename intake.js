@@ -151,8 +151,10 @@ $('upload').onsubmit = async e => {
     $('tracking').hidden = blank || !/\.(mov|mp4)$/i.test(source.name) ||
       !(clip.tip_trace?.length || clip.tracking_trace?.length || clip.notes.some(n => n.vision_contact ||
         n.physical_bounds) || clip.dropped.some(n => n.range_conflict))
-    $('tracking').setAttribute('aria-pressed', 'false')
-    $('tracking-layer').hidden = $('tracking-label').hidden = true
+    const overlay = !$('tracking').hidden && !!clip.tracking_trace?.some(([,pose]) => pose)
+    $('tracking').setAttribute('aria-pressed', overlay)
+    $('tracking').textContent = overlay ? 'Hide tracking' : 'Show tracking'
+    $('tracking-layer').hidden = $('tracking-label').hidden = !overlay
     notes = blank ? [] : data.notes.map(n=>({...n}))
     beforeAdd = null
     $('review').hidden = blank || !clip.dropped.length

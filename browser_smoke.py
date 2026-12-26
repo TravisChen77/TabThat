@@ -379,6 +379,10 @@ def check_vision_evidence(page, folder):
     assert 'Physical fret limit 6–8' in detail, detail
     assert 'String 3' not in page.inner_text('#choices')
     assert '1 had string and fret evidence' in page.inner_text('#evidence')
+    assert page.is_visible('#tracking-layer')
+    assert page.inner_text('#tracking') == 'Hide tracking'
+    page.click('#tracking')
+    assert page.is_hidden('#tracking-layer')
     page.click('#tracking')
     page.evaluate('seekTo(.42)')
     overlay = page.inner_text('#tracking-label')

@@ -147,6 +147,7 @@ function syncVideo(force=false) {
 $('tracking').onclick = () => {
   const on = $('tracking').getAttribute('aria-pressed') !== 'true'
   $('tracking').setAttribute('aria-pressed', on)
+  $('tracking').textContent = on ? 'Hide tracking' : 'Show tracking'
   $('tracking-label').hidden = !on
   $('tracking-layer').hidden = !on || !clip.tracking_trace
   if (on) showVideo(true)
@@ -337,6 +338,7 @@ $('show-video').onclick = () => showVideo($('watch').hidden)
 video.onloadedmetadata = () => {
   $('show-video').hidden = !video.videoWidth
   showVideo(!!video.videoWidth)
+  showTracking(audio.currentTime)
 }
 video.onerror = () => {
   $('show-video').hidden = true
