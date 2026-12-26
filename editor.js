@@ -119,6 +119,7 @@ function select(note, listen = false) {
   $('replay').disabled = $('add').disabled = !current
   $('uncertain').disabled = !current || !notes.some(lowScore)
   $('next-technique').disabled = !current
+  showChord(note)
   selectWrittenNote(note, listen)
   $('edit').hidden = !current
   for (const [n, button] of buttons) {
@@ -161,8 +162,9 @@ function render(note) {
     col[n.string] = n
     n.column = columns.length - 1
   }
+  chords = chordGroups(columns)
   $('stats').textContent = [clip.sample_id, 'Standard tuning', 'Capo ' + clip.capo,
-    notes.length+' notes', columns.filter(c=>Object.keys(c).length>2).length+' chords',
+    notes.length+' notes', Array.from(chords.values()).filter(g=>g.name).length+' named chords',
     notes.filter(lowScore).length+' flagged'].filter(Boolean).join('  ·  ')
   const techniques = notes.filter(n => n.technique).length
   $('technique-key').hidden = !techniques

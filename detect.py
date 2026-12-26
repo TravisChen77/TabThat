@@ -90,6 +90,23 @@ def _partials(samples, rate, start):
     return measure
 
 
+def flag_octave_stack(notes, samples, rate):
+    """Check the highest of three octaves in a dense strum for independent partials."""
+    for n in notes:
+        p = n['pitch']
+        if 'reason' in n or not 64 <= p <= 83 or n['confidence'] >= .55:
+            continue
+        pitches = {v['pitch'] for v in notes if 'reason' not in v
+                   and abs(v['start']-n['start']) <= STRUM_S}
+        if len(pitches) < 5 or not {p-12, p-24} <= pitches or max(pitches) != p:
+            continue
+        peak = strengths(samples, rate, n['start'])
+        level = peak(p)
+        if (0 < level < .6*max(peak(p-12), peak(p-24))
+                and peak(p+12) < .22*level and max(peak(p+19),peak(p+24)) < .08*level):
+            n['reason'] = 'possible upper overtone in octave stack'
+
+
 def flag_resonance(notes, samples, rate):
     """Identify incidental energy underneath an otherwise single-note phrase.
 
@@ -258,6 +275,7 @@ def detect(wav, *, refine=True, capo=0, bend_candidates=None):
             if nearby == {pitch-28, pitch-16} and n['confidence'] < .32:
                 n['reason'] = 'possible fifth harmonic of an octave pair'
             notes.append(dict(n, recovered=True))
+    flag_octave_stack(notes, samples, rate)
     flag_resonance(notes, samples, rate)
     flag_open_resonance(notes, samples, rate, capo)
     return notes

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/editor.css">
   <script src="/editor.js" defer></script>
   <script src="/transport.js" defer></script>
+  <script src="/chords.js" defer></script>
   <script src="/score.js" defer></script>
   <script src="/sheet.js" defer></script>
   <script src="/intake.js" defer></script>
@@ -136,6 +137,12 @@
           <div id="tracking-label" hidden></div>
           <span id="video-time"></span>
         </div>
+        <section id="chord-card" class="panel" hidden>
+          <div><small>Chord estimate</small><h2 id="chord-title"></h2>
+            <p id="chord-tones"></p><button id="hear-chord">Replay chord</button>
+          </div>
+          <div id="shape" role="img"></div>
+        </section>
         <section class="panel inspector">
           <form id="edit">
             <h2 id="selection"></h2><small id="note-detail"></small>

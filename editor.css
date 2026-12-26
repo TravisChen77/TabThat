@@ -198,3 +198,18 @@ kbd {padding:2px 5px; background:#edf1f6; border-radius:4px; color:var(--navy)}
   padding:.35rem .55rem; border-radius:6px; color:white; background:#101623e8;
   font:600 .77rem/1.55 ui-monospace,monospace; white-space:pre-wrap; pointer-events:none
 }
+.staff.named {margin-top:80px}
+.staff.named .tick::before {margin-top:-56px}
+button.chord-tag {position:absolute; top:-37px; transform:translateX(-50%); border:0; padding:2px 6px; font-size:13px; line-height:1.2; min-height:22px; color:#006458; background:#dcf5ed; border-radius:5px; z-index:3}
+button.chord-tag:hover {background:#bcf0dd}
+#chord-card {display:flex; align-items:center; justify-content:space-between; gap:8px; padding:14px 20px; flex-wrap:wrap}
+#chord-title {color:#006458; margin:.15rem 0}
+#chord-tones {font-size:.8rem; max-width:180px}
+#hear-chord {margin-top:8px; min-height:30px; font-size:.82rem; padding:.3rem .6rem}
+#shape {display:flex; justify-content:space-between; width:116px; height:calc(var(--rows)*19px); margin:20px 8px 2px 32px; position:relative; background:repeating-linear-gradient(#92a2b6 0 1px, transparent 1px 19px); box-shadow:0 1px #92a2b6}
+#shape::before {content:attr(data-first); position:absolute; right:105%; top:1px; color:var(--muted); font-size:11px}
+#shape span {position:relative; width:1px; background:#9aabbd}
+#shape b {position:absolute; transform:translate(-50%,-50%); top:-12px; color:var(--muted); font-size:13px}
+#shape .finger {display:grid; place-items:center; border-radius:50%; background:#006458; color:white; width:17px; height:17px; font-size:10px}
+#shape .finger.chosen {background:var(--blue)}
+#shape .open.chosen {color:var(--blue)}

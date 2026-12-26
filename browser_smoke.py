@@ -160,6 +160,35 @@ def check_editor(page, path):
     assert page.locator('.note').count() == 8
 
 
+def check_chords(page, folder):
+    from synth import generate_chords, generate_bright_chords, generate_texture
+    for generator, expected in [
+        (generate_chords, 'E C D G Am F ? Em ? Dm'),
+        (generate_bright_chords, 'A7 Bm F♯m D7 G C7 E C/G Dm/F ? ? C5'),
+        (generate_texture, 'E5 A5 G5 D5 C A G B D/F♯ F E G Em F♯m Am Bm7 Am C'),
+    ]:
+        path = folder / (generator.__name__ + '.wav')
+        generator(path)
+        page.click('#new')
+        page.set_input_files('#file', path)
+        page.click('#transcribe')
+        page.wait_for_selector('#results')
+        assert page.evaluate("[...chords.values()].map(g=>g.name || '?')") == expected.split()
+        assert page.evaluate('document.body.scrollWidth <= innerWidth')
+        page.locator('.chord-tag').first.click()
+        assert page.inner_text('#chord-title') == expected.split()[0]
+        assert page.locator('#shape span').count() == 6
+        page.click('#synth + span')
+        page.click('#hear-chord')
+        page.wait_for_function("synthPlayback?.sources.size === [...chords.values()][0].voices.length")
+        if generator == generate_chords:
+            page.click('#delete')
+            assert page.locator('#shape .finger, #shape .open').count() == 5
+            page.click('#undo')
+            assert page.locator('#shape .finger, #shape .open').count() == 6
+        page.set_viewport_size({'width': 1300, 'height': 940})
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument('--port', type=int, default=8000)
@@ -177,6 +206,7 @@ def main():
                 if r.status >= 400 else None)
         page.goto(f'http://127.0.0.1:{port}/')
         check_editor(page, path)
+        check_chords(page, Path(tmp))
         browser.close()
         assert not errors, errors
         print('Editor smoke test passed.')

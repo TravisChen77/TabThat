@@ -65,3 +65,6 @@ For an optional end-to-end browser test, keep the editor running on port 8000 an
 This creates a temporary MP4 from the scale fixture and checks playback, seeking, looping, technique edits, switching views, print generation, downloads, the phone layout, a blank tab and the audio demo.
 
 [Day 3 results](DAY3.md) · [Per-clip diagnostics](EVAL-DAY3.md) · [Model comparison](MODEL_COMPARISON.md) · [Chord checks](CHORDS.md) · [Day 2 report](REPORT.md)
+
+Click a chord name above the tab to hear the full strum. Select a fret to inspect
+its [chord shape and sounding pitches](CHORDS.md#chord-names-and-shapes).
