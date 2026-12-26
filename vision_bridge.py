@@ -6,6 +6,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Lock
 
+from calibration import wire_bounds
+
 ROOT = Path(__file__).resolve().parent
 PYTHON = ROOT / '.venv-vision' / 'bin' / 'python'
 TIMEOUT_S = 360
@@ -24,10 +26,10 @@ def _calibration(raw):
     data = json.loads(raw)
     w, h = data['width'], data['height']
     t = data['time_s']
-    first, last = data['frets']
+    wire_bounds(data)
     top = data.get('first_string', 6)
-    if not (all(type(v) is int for v in (w, h, first, last, top))
-            and w > 0 and h > 0 and 0 <= first < last <= 36 and top in (1, 6)
+    if not (all(type(v) is int for v in (w, h, top))
+            and w > 0 and h > 0 and top in (1, 6)
             and type(t) in (int, float) and 0 <= t <= 120):
         raise ValueError
     corners = data['corners']
@@ -45,11 +47,14 @@ def _calibration(raw):
         turns.append((x-a)*(b-d) - (y-b)*(a-c))
     if not (min(turns) > 0 or max(turns) < 0):
         raise ValueError
-    return dict(width=w, height=h, time_s=t, corners=corners, frets=[first, last],
-                first_string=top, auto_orient=True)
+    result = dict(width=w, height=h, time_s=t, corners=corners, frets=data['frets'],
+                  first_string=top, auto_orient=True)
+    if 'calibration_mode' in data:
+        result['calibration_mode'] = data['calibration_mode']
+    return result
 
 
-def analyze_video(source: Path, calibration: str, *, workspace: Path | None = None
+def analyze_video(source: Path, calibration: str, *, video_offset=0., workspace: Path | None = None
                   ) -> tuple[Path | None, str | None]:
     """Process a validated upload in its request TemporaryDirectory.
 
@@ -62,8 +67,9 @@ def analyze_video(source: Path, calibration: str, *, workspace: Path | None = No
         return None, 'Audio only. Install the optional vision environment in VISION.md.'
     try:
         data = _calibration(calibration)
+        data['time_s'] = max(0., data['time_s'] - video_offset)
     except (KeyError, TypeError, ValueError, RecursionError):
-        return None, 'Audio only. Check the wire numbers and four calibration points.'
+        return None, 'Audio only. Check the fret numbers and four calibration points.'
     if not _worker.acquire(blocking=False):
         return None, 'Audio only. Another recording is using the vision worker.'
     try:

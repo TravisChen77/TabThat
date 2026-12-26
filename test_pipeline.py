@@ -17,6 +17,40 @@ def post(path):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_strummed_chord_outside_observed_frets_goes_to_review(self):
+        import json
+        from unittest.mock import patch
+        from pipeline import file_checksum
+        from synth import generate_chords
+
+        with TemporaryDirectory() as folder:
+            wav = Path(folder) / 'chord.wav'
+            with patch('synth.CHORDS', [(50, 54, 57, 61, 66)]):
+                generate_chords(wav, duration=.55)
+            audio = post(wav).json()
+            self.assertEqual([line[2] for line in audio['tab'].splitlines()], list('22245-'))
+            frame = dict(mode='manual', source_checksum=file_checksum(wav),
+                         hand_fret_range=dict(absolute=True, low=6, high=8, confidence=.93),
+                         wires=[dict(number=i, supported=True) for i in range(13)],
+                         strings=[dict(number=i, supported=True) for i in range(6, 0, -1)],
+                         fingers={name: dict(visible=True, contact='possible', fret=fret,
+                                             string=string, confidence=.86)
+                                  for name, string, fret in [('index', 3, 6), ('middle', 4, 7), ('ring', 2, 7)]})
+            for score in (.93, .65):
+                if score == .65:
+                    frame['hand_fret_range'].update(method='fingertips', confidence=score)
+                trace = '\n'.join(json.dumps(dict(frame, time_s=i/30)) for i in range(30))
+                response = client.post('/transcribe', files={
+                    'file': (wav.name, wav.read_bytes()), 'vision': ('limits.jsonl', trace.encode())})
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertEqual([line[2] for line in data['tab'].splitlines()], list('-767--'))
+                self.assertEqual(data['vision_counts']['range_limited'], 3)
+                self.assertEqual(data['vision_counts']['range_conflicts'], 2)
+                self.assertEqual(sorted(n['pitch'] for n in data['dropped'] if n.get('range_conflict')),
+                                 [50, 54])
+                self.assertIn('Review dropped detections', data['vision_summary'])
+
     def test_synthetic_uploads(self):
         with TemporaryDirectory() as folder:
             wav = Path(folder) / 'input.wav'
@@ -41,6 +75,51 @@ class PipelineTests(unittest.TestCase):
                             self.assertAlmostEqual(n['end'], .7+.5*i, delta=.12)
                             self.assertIn(n['fret'], range(20))
                             self.assertEqual(TUNING[n['string']-1]+n['fret'], pitches[i])
+
+    def test_stale_automatic_tracking_falls_back_but_attachment_rejects(self):
+        from pipeline import transcribe
+        source = Path('fixtures/scale.wav')
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'wrong.jsonl'
+            path.write_text('{"time_s":0,"source_checksum":"different"}')
+            result = transcribe(source, vision_path=path, auto_hints=True)
+            self.assertTrue(result['vision_fallback'])
+            self.assertEqual([n['pitch'] for n in result['notes']], CASES['scale'])
+            with self.assertRaisesRegex(ValueError, 'different recording'):
+                transcribe(source, vision_path=path)
+
+    def test_integrated_calibration(self):
+        import json
+        from unittest.mock import patch
+        from pipeline import first_video_time
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'offset.mp4'
+            subprocess.run([get_ffmpeg_exe(), '-loglevel', 'error', '-itsoffset', '0.3',
+                            '-f', 'lavfi', '-i', 'color=size=320x180:rate=10:duration=1',
+                            '-i', 'fixtures/scale.wav', '-fps_mode', 'passthrough',
+                            '-c:v', 'libx264', str(path)], check=True)
+            self.assertAlmostEqual(first_video_time(path), .3, places=3)
+            calibration = dict(frets=[3, 12], width=320, height=180, time_s=.4,
+                               corners=[[0, 36], [320, 36], [320, 144], [0, 144]])
+            files = {'file': (path.name, path.read_bytes())}
+            data = {'calibration': json.dumps(calibration)}
+            def fake_vision(source, raw, video_offset, workspace):
+                from pipeline import file_checksum
+                self.assertAlmostEqual(video_offset, .3)
+                hints = workspace / 'test.jsonl'
+                hints.write_text(json.dumps(dict(source_checksum=file_checksum(source),time_s=0)))
+                return hints, None
+            with patch('pipeline.analyze_video', side_effect=fake_vision) as run:
+                response = client.post('/transcribe', data=data, files=files)
+                self.assertEqual(response.status_code, 200, response.text)
+                run.assert_called_once()
+                self.assertIn('changed string', response.json()['vision_summary'])
+            response = client.post('/transcribe', data=dict(data, saved_hints='true'), files=files)
+            self.assertEqual(response.status_code, 400)
+            calibration['frets'] = [5, 20]
+            response = client.post('/transcribe', data={'calibration': json.dumps(calibration)}, files=files)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('Audio only', response.json()['vision_summary'])
 
     def test_rejections(self):
         with TemporaryDirectory() as folder:

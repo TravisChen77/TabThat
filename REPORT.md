@@ -1,6 +1,27 @@
 # TabThat results
 
-The [guitar technique and notation report](TECHNIQUES.md) covers the latest 25-clip run, investigation of the high frets and open strings, and sheet music checks.
+## Fast runs, chords and video tracking
+
+Basic Pitch often merged short notes or omitted them when a quieter note followed a louder one. The detector now reuses the same model output to look for shorter candidates. In a fast single-note line it checks whether a new pitch dominates multiple short audio windows. It requires a run of at least four attacks with changing pitches and two strong detections. An isolated weak candidate or a gap in a scale alone cannot add a note.
+
+| Check | Result |
+|---|---|
+| Two synthesized lines at 85, 100 and 120 ms per note | 33 of 84 pitches recovered before the connected-note pass, 84 of 84 after, all within 50 ms with no extras |
+| Bundled scale and riff | 16 of 16 pitches within 24 ms, no extras |
+| TT-0010, 12.0 to 14.0 seconds | 6 attacks in the prior draft, 8 with the isolated pluck check, 14 with the combined detector |
+| TT-0009 | Both tracking runs retained high E frets 5, 7 and 8 around 8 s and shifted up to B fret 10 at 26.86 s |
+
+The private recordings have no verified note labels. Counts measure coverage. The extra detections could include mistakes, and the exact fingerings still need review. In TT-0010 the gap between 13.278 and 13.498 s has no clear intermediate pitch. The detector leaves the gap open. The synthetic lines helped tune this detector and are development tests.
+
+All 25 recordings matched their checksums. Eight used fresh tracking with existing calibrations, and 17 ran audio only. The batch produced 1,385 played notes in 11.16 s for 367.8 s of audio, averaging 0.45 s per clip on this Mac. This includes extraction and reading tracking files. It excludes generating tracking, checksums and the paired audio-only rerun. There is no paid inference API. Treating a single supported fret as a preference reduced range conflicts from 29 to 8 in this batch. Those eight remain in **Review dropped detections**. The older palm-based tracking files also yielded 14 attacks in the fast passage.
+
+All 133 application tests and 17 tracker tests passed, including the local recording regressions. Chrome passed the editor smoke test, including [chord names and shapes](CHORDS.md), tracking, calibration, playback and draft recovery. The fast passage was also checked in Chrome with Auto and an attached tracker file. See [test commands](README.md#tests-and-evaluation) and [private regression setup](VISION.md).
+
+**Next step** — Verify the fast passage by hand, marking each pitch, onset and string. Score missed and extra notes separately before relaxing the detector further.
+
+## Earlier reports
+
+The [guitar technique and notation report](TECHNIQUES.md) covers an earlier 25-clip run, investigation of the high frets and open strings, and sheet music checks.
 
 The [Day 3 report](DAY3.md) covers synchronized video and tab playback, the sustain and visibility fixes, chord tests, detector comparison, runtime and outstanding human review. The remaining sections document the Day 2 baseline.
 

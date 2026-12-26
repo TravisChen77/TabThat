@@ -3,7 +3,7 @@ from importlib.resources import files
 from threading import Lock
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-from fingering import STRUM_S
+from timing import same_attack
 
 # Ticks per quarter. Keep the normal grid at sixteenths, with 32nds for
 # fast attacks. Playback and the editable notes retain their original times.
@@ -26,7 +26,7 @@ def rhythm(notes, bpm, bar, pickup):
     """Yield each attack, shared duration and any empty space between attacks."""
     groups = []
     for i, n in enumerate(notes):
-        if not groups or n.start - start > STRUM_S or n.string in strings:
+        if not groups or not same_attack(n.start, start) or n.string in strings:
             groups.append([])
             start, strings = n.start, set()
         strings.add(n.string)

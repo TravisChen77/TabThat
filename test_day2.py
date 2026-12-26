@@ -87,6 +87,68 @@ class ChordTests(unittest.TestCase):
 
 
 class VisionHintTests(unittest.TestCase):
+    def test_contact_requires_identity_and_consistent_evidence(self):
+        finger = dict(contact='possible', visible=True, fret=7, string=2, confidence=.85)
+        frames = [dict(mode='manual', time_s=i*.033, fingers={'index': finger},
+                       hand_fret_range=dict(absolute=True, low=5, high=8, confidence=.9),
+                       wires=[dict(number=x, supported=True) for x in (5, 6, 7, 10)],
+                       strings=[dict(number=2, supported=True)]) for i in range(3)]
+        with TemporaryDirectory() as tmp:
+            def read(offset=0, onset=.033):
+                path = Path(tmp) / 'contacts.jsonl'
+                path.write_text('\n'.join(map(json.dumps, frames)))
+                note = dict(start=onset)
+                apply_hints([note], path, 'abc', 1, offset)
+                return note
+
+            with self.assertRaisesRegex(ValueError, 'checksum'):
+                read()
+            frames[0]['source_checksum'] = 'abc'
+            self.assertEqual(read()['contacts'], [(2, 7, .85)])
+            self.assertNotIn('contacts', read(.3))
+            self.assertEqual(read(.3, .333)['contacts'], [(2, 7, .85)])
+            saved = frames[1].pop('hand_fret_range')
+            self.assertEqual(read()['contacts'], [(2, 7, .85)])
+            self.assertNotIn('hand_range', read())
+            frames[1]['tracking_lost'] = True
+            self.assertNotIn('contacts', read())
+            frames[1]['tracking_lost'] = False
+            frames[1]['hand_fret_range'] = saved
+            frames[0]['fingers'] = frames[2]['fingers'] = {}
+            self.assertNotIn('contacts', read())
+            frames[0]['hand_fret_range']['high'] = 11
+            self.assertNotIn('hand_range', read())
+
+    def test_contacts_at_video_cadence_and_tracking_gaps(self):
+        from fingering import assign
+        frame = dict(mode='manual', source_checksum='abc',
+                     hand_fret_range=dict(absolute=True, low=4, high=7.5, confidence=.97),
+                     wires=[dict(number=i, supported=True) for i in (4, 5, 7)],
+                     strings=[dict(number=2, supported=True)],
+                     fingers={'index': dict(contact='possible', visible=True, fret=5,
+                                            string=2, confidence=.98)})
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'hints.jsonl'
+
+            def read(times, onset=.5, lost=None):
+                path.write_text('\n'.join(json.dumps(dict(frame, time_s=t, tracking_lost=i == lost))
+                                          for i, t in enumerate(times)))
+                n = dict(pitch=64, start=onset, end=1, confidence=.9)
+                apply_hints([n], path, 'abc', 1)
+                return n
+
+            for fps in (12, 15, 18, 19, 20, 24, 30, 60):
+                with self.subTest(fps=fps):
+                    n = read([i/fps for i in range(fps)])
+                    self.assertIn('hand_range', n)
+                    self.assertIn('contacts', n)
+                    self.assertEqual(assign([n])[0][0]['string'], 2)
+            self.assertIn('contacts', read([.34, .41, .488, .57, .64]))
+            self.assertIn('contacts', read([.34, .373, .406, .439, .502, .57, .603, .636]))
+            for n in (read([.33, .5, .67]), read([.42, .5, .58], lost=1)):
+                self.assertNotIn('hand_range', n)
+                self.assertNotIn('contacts', n)
+
     def test_occlusion_and_crops(self):
         r = dict(absolute=True, low=6, high=9, confidence=.9)
         frame = dict(mode='manual', hand_fret_range=r,
@@ -149,6 +211,7 @@ class OcclusionTests(unittest.TestCase):
             absolute=True, low=6, high=9, confidence=.98),
             wires=[dict(number=x, supported=True) for x in (3, 12)])
         frames = [dict(frame, time_s=i*.033) for i in range(5)]
+        frames[0]['source_checksum'] = 'abc'
         for i in (1, 3):
             frames[i]['mode'] = 'unknown'
         with TemporaryDirectory() as tmp:

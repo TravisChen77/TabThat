@@ -14,6 +14,7 @@ import numpy as np
 from flask import Flask, Response, abort, request, send_file
 
 import vision
+from calibration import wire_bounds
 
 app = Flask(__name__)
 app.config.update(
@@ -33,6 +34,11 @@ def local_only():
 @app.get("/")
 def home():
     return send_file(Path(__file__).with_name("vision.html"))
+
+
+@app.get("/calibration.js")
+def calibration_script():
+    return send_file(Path(__file__).with_name("calibration.js"))
 
 
 @app.post("/upload")
@@ -101,14 +107,10 @@ def analyze(key):
     start_frame = body.get("start_frame", 0)
     if type(start_frame) is not int or start_frame < 0:
         return {"error": "Choose an available calibration frame."}, 400
-    frets = body["frets"]
-    if (
-        not isinstance(frets, list)
-        or len(frets) != 2
-        or any(type(fret) is not int for fret in frets)
-        or not 0 <= frets[0] < frets[1] <= 36
-    ):
-        return {"error": "Use two increasing whole fret numbers from 0 to 36."}, 400
+    try:
+        wire_bounds(body)
+    except ValueError as error:
+        return {"error": str(error)}, 400
     corners = body["corners"]
     limit = float(np.finfo(np.float32).max)
     if (
@@ -137,7 +139,8 @@ def analyze(key):
     calibration = folder / "calibration.json"
     # Pass the browser clicks through unchanged. vision.run scales its own copy.
     calibration.write_text(
-        json.dumps(dict(frets=frets, corners=corners, first_string=6,
+        json.dumps(dict(frets=body["frets"], corners=corners, first_string=6,
+                        calibration_mode=body.get("calibration_mode", "wires"),
                         start_frame=start_frame, auto_orient=True))
     )
     prefix = folder / "predictions"

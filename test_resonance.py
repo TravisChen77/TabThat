@@ -114,7 +114,7 @@ class OpenPitchTests(unittest.TestCase):
         import json
         from tempfile import TemporaryDirectory
         from pathlib import Path
-        frame = dict(mode='manual', hand_fret_range=dict(low=3, high=6, absolute=True, confidence=.52),
+        frame = dict(mode='manual', source_checksum='abc', hand_fret_range=dict(low=3, high=6, absolute=True, confidence=.52),
                      wires=[dict(number=j, supported=True) for j in (1, 3, 5, 7)])
         with TemporaryDirectory() as folder:
             source = Path(folder)/'hand.jsonl'

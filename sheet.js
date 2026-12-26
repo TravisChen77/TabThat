@@ -17,7 +17,7 @@ function resetSheet() {
   let last = -Infinity
   for (const n of notes) {
     const gap = n.start - last
-    if (gap <= .055) continue
+    if (Math.round(n.start*1e6) - Math.round(last*1e6) <= strumMicroseconds) continue
     if (gap >= .11 && gap <= 1.5) gaps.push(gap)
     last = n.start
   }
@@ -96,7 +96,7 @@ function bindSheet() {
         anchors.set(n.column,head.left-bounds.left+head.width/2)
       if (!written.has(n)) written.set(n,[])
       written.get(n).push({el,row})
-      el.classList.toggle('low',lowScore(n))
+      el.classList.toggle('low',needsReview(n))
       el.setAttribute('role','button')
       el.setAttribute('tabindex',fragment ? '-1' : '0')
       el.setAttribute('aria-label',noteName(n.pitch)+' · '+buttons.get(n).title)

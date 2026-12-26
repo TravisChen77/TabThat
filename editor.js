@@ -7,6 +7,7 @@ const tuning = [64, 59, 55, 50, 45, 40]
 const harmonicIntervals = {5: 24, 7: 19, 12: 12}
 const techniqueNames = {hammer_on: 'Hammer-on', pull_off: 'Pull-off', bend: 'Bend', harmonic: 'Natural harmonic'}
 const previewDuration = 1.5
+const strumMicroseconds = 55000  // timing.STRUM_US
 let clip, notes, current, buttons, stopAt, videoUrl, timingSource
 let synthContext, synthMaster, synthPlayback
 const synthBuffers = new Map()
@@ -46,15 +47,104 @@ function validLink(note, previous) {
   return previous && previous.technique !== 'harmonic' &&
     (note.technique === 'hammer_on' ? previous.fret < note.fret : previous.fret > note.fret)
 }
+// Mirror fingering.playable_shape. A barre cannot cross a lower sounding fret.
+function playableShape(frets) {
+  const held = [...new Set(frets.filter(f => f > 0))]
+  if (Math.max(...held) - Math.min(...held) > 7) return false
+  let fingers = 0
+  for (const fret of held) {
+    let barring = false
+    for (const f of frets) {
+      if (f === fret) {
+        if (!barring) fingers++
+        barring = true
+      } else if (f != null && f < fret) barring = false
+    }
+  }
+  return fingers <= 4
+}
 function alternatives(note) {
-  return (note.candidates || []).filter(p => {
+  // Consider every position in a stable ring so repeated clicks reach each
+  // valid string, including ones freed since the prediction was generated.
+  const options = positions(note.pitch, note.technique)
+  const i = options.findIndex(p => p.string === note.string)
+  const others = notes.filter(n => n !== note && note.start < n.end && n.start < note.end)
+  const busy = new Set(others.map(n => n.string))
+  const shapes = []
+  let live = []
+  for (const n of others) {
+    live = live.filter(old => old.end > n.start)
+    live.push(n)
+    const shape = Array(6).fill(null)
+    for (const old of live) shape[old.string - 1] = old.fret
+    shapes.push(shape)
+  }
+  return [...options.slice(i + 1), ...options.slice(0, i)].filter(p => {
+    if (note.physical_bounds && p.fret) {
+      const [lo, hi] = note.physical_bounds
+      if (p.fret + clip.capo < lo || p.fret + clip.capo > hi) return false
+    }
     const option = {...note, ...p}
-    return p.string !== note.string && pitch(option) === note.pitch &&
-      !conflict(option, note) && (!legato(note) || validLink(option, predecessor(option, note)))
+    if (legato(note) && !validLink(option, predecessor(option, note))) return false
+    return !busy.has(p.string) && shapes.every(shape => {
+      const test = shape.slice()
+      test[p.string - 1] = p.fret
+      return playableShape(test)
+    })
   })
 }
 function time(value) { return Number(value.toFixed(4)) }
-function lowScore(note) { return note.confidence != null && note.confidence < .5 }
+function needsReview(note) {
+  return (note.confidence != null && note.confidence < .5) ||
+    note.placement_conflict || note.placement_alternative || note.ambiguous_contact || note.technique_suggestion ||
+    note.damped || note.audio_end > note.end
+}
+
+function tabPosition(p) {
+  return (p.string ? 'S' + p.string + ' ' : '') + 'fret ' + p.fret
+}
+
+function placementDetail(note) {
+  const c = note.vision_contact
+  const other = note.placement_alternative
+  const detail = []
+  if (note.vision_used || note.audio_position || note.contact_status || note.physical_bounds) {
+    detail.push('Tab ' + tabPosition(note))
+  }
+  if (note.physical_bounds) {
+    const [lo, hi] = note.physical_bounds
+    detail.push('Physical fret limit '+(lo === hi ? lo : lo+'–'+hi) +
+      (note.fret === 0 ? ' · Open string' : clip.capo ? ' · Capo '+clip.capo : ''))
+  }
+  if (note.audio_position) detail.push('Audio alone chose ' + tabPosition(note.audio_position))
+  if (c) {
+    const who = c.finger ? c.finger[0].toUpperCase()+c.finger.slice(1) : 'Finger'
+    const scores = 'fret score '+c.fret_score.toFixed(2) +
+      (c.string ? ', string score '+c.string_score.toFixed(2) : ', string inferred from pitch')
+    detail.push(who+' at '+tabPosition(c)+' ('+scores+')')
+    if (c.reasons?.length) detail.push(c.reasons.join(', '))
+    if (note.placement_conflict) {
+      const busy = notes.some(n => n !== note && n.string === c.string &&
+        n.start < note.end && n.end > note.start)
+      detail.push(note.technique_source === 'audio+video' ? 'Gesture changed the placement' :
+        busy ? 'Contact conflicts with a ringing string' : 'Contact conflicts with the chosen fingering')
+    }
+  } else {
+    if (note.vision_used && (!note.physical_bounds || note.technique_source === 'audio+video')) {
+      detail.push(note.vision_evidence)
+    }
+    if (note.contact_status) detail.push(note.contact_status)
+    if (note.audio_position && !note.vision_used) detail.push('Changed with neighboring notes')
+  }
+  if (other && alternatives(note).some(p => p.string === other.string && p.fret === other.fret)) {
+    detail.push('Close alternative · '+tabPosition(other))
+  }
+  if (note.technique_suggestion) {
+    detail.push('Possible '+techniqueNames[note.technique_suggestion].toLowerCase()+
+      ' · Kept the observed fret')
+  }
+  return detail
+}
 
 function resetVerification() {
   $('verified').checked = false
@@ -103,21 +193,22 @@ function fields(note) {
   techniqueInfo()
   $('apply').textContent = current ? 'Apply' : 'Add note'
   $('cycle').hidden = $('delete').hidden = !current
-  const other = alternatives(note)
+  const other = current ? alternatives(note) : []
   $('cycle').disabled = !other.length
   $('choices').textContent = !current ? '' : other.length
     ? 'Alternatives · ' + other.map(p => 'String ' + p.string + ', fret ' + p.fret).join(' / ')
-    : 'No other free candidate for this pitch'
+    : note.physical_bounds ? 'No other free position within the fret limit' : 'No other free candidate for this pitch'
 }
 
 function select(note, listen = false) {
+  if (!canLeaveNote()) return
   current = note
   status('feedback')
   const index = notes.indexOf(note)
   $('prev').disabled = index <= 0
   $('next').disabled = index < 0 || index === notes.length - 1
   $('replay').disabled = $('add').disabled = !current
-  $('uncertain').disabled = !current || !notes.some(lowScore)
+  $('uncertain').disabled = !current || !notes.some(needsReview)
   $('next-technique').disabled = !current
   showChord(note)
   selectWrittenNote(note, listen)
@@ -129,14 +220,18 @@ function select(note, listen = false) {
   }
   if (!current) return
   fields(current)
-  const score = note.confidence == null ? 'Manual' : 'Model score ' + note.confidence.toFixed(2)
+  const score = note.confidence == null ? 'Manual' : 'Audio score ' + note.confidence.toFixed(2)
   $('selection').textContent = noteName(note.pitch) +
     ' · Selected ' + (index+1) + ' of ' + notes.length
   $('note-detail').textContent = [score,
-    note.vision_used ? 'Vision hint used' : '',
+    ...placementDetail(note),
+    note.audio_end > note.end ? 'Vision shortened sustain by ' +
+      Math.round((note.audio_end - note.end) * 1000) + ' ms' : '',
+    note.detected_end > note.end ? (note.damped ? 'Finger released' : 'String reused') +
+      ' · original end ' + time(note.detected_end) + ' s' : '',
+    note.connected_attack ? 'Fast pitch change recovered' : note.short_attack ? 'Short attack recovered' : '',
     note.position?.shift ? 'Position shift '+note.position.shift : '',
     note.position?.held ? 'Position estimated across tracking gap' : '',
-    note.detected_end > note.end ? 'String reused · original end ' + time(note.detected_end) + ' s' : '',
     note.recovered ? 'Possible additional chord tone' : ''
   ].filter(Boolean).join(' · ')
   const button = buttons.get(current)
@@ -155,7 +250,7 @@ function render(note) {
   const columns = []
   for (const n of notes) {
     let col = columns.at(-1)
-    if (!col || n.start - col.start > .055 || col[n.string]) {
+    if (!col || Math.round(n.start * 1e6) - Math.round(col.start * 1e6) > strumMicroseconds || col[n.string]) {
       col = {start: n.start}
       columns.push(col)
     }
@@ -165,7 +260,7 @@ function render(note) {
   chords = chordGroups(columns)
   $('stats').textContent = [clip.sample_id, 'Standard tuning', 'Capo ' + clip.capo,
     notes.length+' notes', Array.from(chords.values()).filter(g=>g.name).length+' named chords',
-    notes.filter(lowScore).length+' flagged'].filter(Boolean).join('  ·  ')
+    notes.filter(needsReview).length+' flagged'].filter(Boolean).join('  ·  ')
   const techniques = notes.filter(n => n.technique).length
   $('technique-key').hidden = !techniques
   $('next-technique').textContent = 'Next technique (' + techniques + ')'
@@ -173,6 +268,7 @@ function render(note) {
   if (sheetView) drawSheet()
   $('undo').disabled = !undo.length
   select(note)
+  showTracking(audio.currentTime)
   if (!notes.length) status('feedback', 'Seek in the recording and use + At playhead to add a note.')
 }
 
@@ -180,13 +276,15 @@ $('prev').onclick = () => select(notes[notes.indexOf(current) - 1], true)
 $('next').onclick = () => select(notes[notes.indexOf(current) + 1], true)
 function nextMatching(test) {
   const rest = notes.slice(notes.indexOf(current) + 1)
-  select(rest.find(test) || notes.find(test), true)
+  const next = rest.find(test) || notes.find(test)
+  if (next) select(next, true)
 }
-$('uncertain').onclick = () => nextMatching(lowScore)
+$('uncertain').onclick = () => nextMatching(needsReview)
 $('next-technique').onclick = () => nextMatching(n => n.technique)
 $('replay').onclick = () => listenTo(current)
 let beforeAdd
-function add(note) {
+function add(note, restoring = false) {
+  if (!canLeaveNote()) return
   if (current || !notes.includes(beforeAdd)) beforeAdd = current
   select(null)
   $('edit').hidden = false
@@ -195,6 +293,9 @@ function add(note) {
   fields(note)
   $('fret').focus()
   $('fret').select()
+  pendingEdit = true
+  resetVerification()
+  if (!restoring) saveDraft()
 }
 function positions(midi, technique) {
   if (technique === 'harmonic') {
@@ -228,14 +329,21 @@ $('insert').onclick = () => {
   if (start >= clip.duration_s) return status('feedback', 'Move the playhead before the end.', true)
   insert(start, Math.min(clip.duration_s, start + .25))
 }
-$('cancel').onclick = () => select(current || beforeAdd)
+$('cancel').onclick = () => {
+  pendingEdit = false
+  select(current || beforeAdd)
+  saveDraft()
+}
 $('edit').oninput = () => {
+  pendingEdit = true
   $('cancel').hidden = false
   $('cycle').disabled = true
   techniqueInfo()
   resetVerification()
+  saveDraft()
 }
 function change(replacement) {
+  pendingEdit = false
   undo.push({notes: [...notes], current: current || beforeAdd})
   const index = notes.indexOf(current)
   const links = new Map(notes.filter(legato).map(n => [n, predecessor(n)]))
@@ -256,21 +364,24 @@ function change(replacement) {
     return plain
   })
   render(replacement || notes[index] || notes.at(-1))
+  saveDraft()
   if (cleared) status('feedback', 'A linked hammer-on or pull-off lost its starting note. Undo restores it.')
 }
 $('undo').onclick = () => {
+  if (!canLeaveNote()) return
   const previous = undo.pop()
   notes = previous.notes
   render(previous.current)
+  saveDraft()
 }
-$('delete').onclick = () => change(null)
+$('delete').onclick = () => { if (canLeaveNote()) change(null) }
 $('cycle').onclick = () => {
   const next = alternatives(current)[0]
-  const candidates = current.candidates.filter(p => p.string !== current.string)
-  candidates.push({string: current.string, fret: current.fret})
-  const {technique_source, technique_evidence, ...note} = current
-  change({...note, ...next, candidates, position: undefined, vision_used: false,
-    technique_source: note.technique ? 'manual' : undefined})
+  if (!next) return
+  const {pitch, start, end, confidence, technique, bend_semitones} = current
+  change({...next, pitch, start, end, confidence, technique, bend_semitones,
+    physical_bounds: current.physical_bounds,
+    technique_source: technique ? 'manual' : undefined})
 }
 $('edit').onsubmit = event => {
   event.preventDefault()
@@ -304,20 +415,24 @@ $('edit').onsubmit = event => {
   }
   draft.pitch = pitch(draft)
   if (current && ['start','end','string','fret','technique','bend_semitones']
-    .every(key => (current[key] ?? undefined) === draft[key])) return select(current)
+    .every(key => (current[key] ?? undefined) === draft[key])) {
+    if (pendingEdit) $('cancel').click()
+    return
+  }
   const samePitch = current && current.pitch === draft.pitch
   draft.confidence = samePitch ? current.confidence : null
-  if (samePitch && current.start === draft.start && current.string === draft.string) {
-    draft.position = current.position
-    draft.vision_used = current.vision_used
-    draft.recovered = current.recovered
-    if (current.end === draft.end) draft.detected_end = current.detected_end
-  }
-  draft.candidates = [{string: draft.string, fret: draft.fret}]
-  const options = samePitch && current.technique === draft.technique
-    ? current.candidates : positions(draft.pitch, draft.technique)
-  for (const option of options || []) {
-    if (draft.candidates.length < 3 && option.string !== draft.string) draft.candidates.push(option)
+  if (samePitch && current.start === draft.start && current.string === draft.string &&
+      current.fret === draft.fret && current.technique === draft.technique) {
+    for (const key of ['position','physical_bounds','vision_used','vision_evidence','vision_changed','audio_position',
+                       'vision_contact','contact_status','ambiguous_contact','placement_alternative','technique_suggestion',
+                       'placement_conflict','short_attack','connected_attack','recovered']) {
+      if (key in current) draft[key] = current[key]
+    }
+    if (current.end === draft.end) {
+      for (const key of ['detected_end','audio_end','damped']) {
+        if (key in current) draft[key] = current[key]
+      }
+    }
   }
   change(draft)
 }
@@ -333,7 +448,7 @@ function exportPayload() {
 }
 
 async function download(format) {
-  if (!$('edit').hidden && !$('cancel').hidden) {
+  if (pendingEdit) {
     return status('export-status', 'Apply or cancel the pending edit before exporting.', true)
   }
   if (format === 'json' && !$('export-id').reportValidity()) return

@@ -111,6 +111,7 @@ function drawScore(columns) {
         tag.title = 'Preview '+chord.name+' · '+chord.voices.map(n=>noteName(n.pitch)).join(' ')
         tag.onclick = e => {
           e.stopPropagation()
+          if (!canLeaveNote()) return
           select(chord.voices[0])
           previewChord(chord)
         }
@@ -121,7 +122,7 @@ function drawScore(columns) {
         if (!n) continue
         const button = document.createElement('button')
         button.textContent = tabText(n)
-        button.className = 'note' + (lowScore(n) ? ' low' : '') + (n.technique ? ' articulation' : '')
+        button.className = 'note' + (needsReview(n) ? ' low' : '') + (n.technique ? ' articulation' : '')
         button.style.top = ((s-1)*20)+'%'
         button.style.left = position(col.start)+'%'
         button.title = 'String '+s+', fret '+n.fret+' at '+time(n.start)+' s'

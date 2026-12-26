@@ -79,7 +79,8 @@ def review_file(sample: str, x_tabthat: str = Header('')):
 
 
 @app.get('/{asset}')
-def editor(asset: Literal['editor.css', 'editor.js', 'intake.js', 'score.js', 'transport.js', 'sheet.js', 'chords.js']):
+def editor(asset: Literal['editor.css', 'editor.js', 'drafts.js', 'intake.js', 'calibration.js',
+                          'score.js', 'transport.js', 'sheet.js', 'chords.js']):
     return FileResponse(Path(__file__).with_name(asset))
 
 
@@ -137,7 +138,8 @@ def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
                 raise ValueError('Check the configured TABTHAT_MANIFEST file.') from exc
             if calibration and (hints or saved_hints):
                 raise ValueError('Choose either calibration or a saved vision file.')
-            if auto_hints and not calibration and not hints and not saved_hints:
+            automatic = auto_hints and not (calibration or hints or saved_hints)
+            if automatic:
                 if known_id:
                     saved_hints = (Path('out/vision') / f'{known_id}.jsonl').is_file()
                 elif not os.getenv('TABTHAT_MANIFEST') and source.suffix.lower() in ('.mp4', '.mov'):
@@ -150,7 +152,7 @@ def upload(file: UploadFile, capo: int | None = Form(None, ge=0, le=19),
                     raise ValueError('No saved vision for this clip. Uncheck saved hints or attach a JSONL.')
             result = transcribe(source, capo=known_capo if capo is None else capo,
                                 vision_path=hints, include_audio=include_audio,
-                                checksum=checksum, calibration=calibration)
+                                checksum=checksum, calibration=calibration, auto_hints=automatic)
             return dict(result, sample_id=sample_id or known_id, source_filename=filename,
                         source_checksum=checksum, verified=False)
         except ValueError as exc:

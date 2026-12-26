@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app import app
 from exports import Performance
-from sheet import engrave, musicxml, DIVISIONS
+from sheet import engrave, musicxml, rhythm, DIVISIONS
 
 
 def draft(notes):
@@ -30,6 +30,18 @@ class SheetTests(unittest.TestCase):
             event(1.03, 1.51, 1, string=2, pitch=60),
             event(1.5, 4.5, 5),
         ]
+
+    def test_sheet_and_tab_agree_at_shifted_strum_boundary(self):
+        from pipeline import render
+        for offset in (0, .5):
+            for gap, count in ((.055, 1), (.056, 2)):
+                notes = [event(offset, 1, 0),
+                         dict(start=offset+gap, end=1, string=2, fret=0, pitch=59)]
+                tab = render(notes, [])['notes']
+                played = Performance(**draft(notes)).notes
+                groups = [group for group, _ in rhythm(played, 120, 32, 0) if group]
+                self.assertEqual(len({n['column'] for n in tab}), count)
+                self.assertEqual(len(groups), count)
 
     def test_timing_across_bars_and_preserved_articulations(self):
         performance = Performance(**draft(self.notes))

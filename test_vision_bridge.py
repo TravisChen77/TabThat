@@ -21,6 +21,16 @@ class VisionBridgeTests(unittest.TestCase):
     def request(self, **changes):
         return vision_bridge.analyze_video(self.source, json.dumps(self.data | changes))
 
+    def test_preserves_center_clicks_and_accepts_zero_only_for_legacy_wires(self):
+        data = self.data | dict(calibration_mode='fret_centers', frets=[1, 19])
+        validated = vision_bridge._calibration(json.dumps(data))
+        self.assertEqual(validated, data | dict(first_string=6, auto_orient=True))
+        legacy = self.data | dict(frets=[0, 19])
+        self.assertEqual(vision_bridge._calibration(json.dumps(legacy))['frets'], [0, 19])
+        for invalid in [data | dict(frets=[0, 19]), data | dict(calibration_mode='other')]:
+            with self.assertRaises(ValueError):
+                vision_bridge._calibration(json.dumps(invalid))
+
     @patch('vision_bridge.is_available', return_value=True)
     def test_validated_parameters_and_private_output(self, _):
         def worker(command, **kwargs):
@@ -46,7 +56,7 @@ class VisionBridgeTests(unittest.TestCase):
     @patch('vision_bridge.is_available', return_value=True)
     @patch('vision_bridge.subprocess.run')
     def test_invalid_geometry_and_bad_values(self, launch, _):
-        for change in [dict(frets=[3, 3]), dict(frets=[True, 2]), dict(time_s=-1),
+        for change in [dict(frets=[3, 20]), dict(frets=[3, 3]), dict(frets=[True, 2]), dict(time_s=-1),
                        dict(time_s=float('nan')), dict(first_string=3), dict(width=0),
                        dict(height=80), dict(corners=[None]*4),
                        dict(corners=[[0, 0], [10, 10], [0, 10], [10, 0]])]:

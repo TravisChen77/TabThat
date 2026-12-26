@@ -9,8 +9,9 @@ from math import log2
 import numpy as np
 from scipy.io.wavfile import read
 
-from fingering import HARMONIC_INTERVALS, MAX_FRET, TUNING, add_alternatives
-from hints import _range
+from fingering import (HARMONIC_INTERVALS, MAX_FRET, TUNING, add_alternatives,
+                       compare_placements, describe_placement, fret_allowed)
+from hints import _range, MAX_FRAME_GAP, frame_period
 
 
 def _hz(midi):
@@ -46,8 +47,12 @@ def _fingers(frames):
     wire itself. Use visible trajectories between supported anchors instead.
     """
     tracks = defaultdict(list)
+    period = frame_period([float(f['time_s']) for f in frames])
     for frame in frames:
-        if not _range(frame):
+        # A moving tip is weak evidence of a fixed hand span, but its path
+        # can still confirm a gesture on a board with four observed wires.
+        direct = (frame.get('hand_fret_range') or {}).get('method') == 'fingertips'
+        if not _range(frame, allow_marginal=direct):
             continue
         wires = frame['wires']
         strings = frame.get('strings') or []
@@ -71,10 +76,18 @@ def _fingers(frames):
             if not 0 <= u <= 1:
                 continue
             fret = first - 12 * log2(1 - span*u)
+            measured = finger.get('fret_position')
+            if direct and measured is None:
+                continue
+            if type(measured) in (int, float) and first <= measured <= last:
+                fret = measured
             # vision.py searches six string rows between 9 and 111 of 120 px.
             row = (v - .075) / .17
             string = 6 - row if strings[0]['number'] == 6 else 1 + row
-            tracks[name].append((float(frame['time_s']), fret, string))
+            measured = finger.get('string_position')
+            if type(measured) in (int, float) and 1 <= measured <= 6:
+                string = measured
+            tracks[name].append((float(frame['time_s']), fret, string, frame.get('frame_period', period)))
     return tracks
 
 
@@ -87,13 +100,18 @@ def _gesture(tracks, kind, fret, string, t, stop):
     center = fret if node else fret-.45
     conflict = False
     for path in tracks.values():
-        points = [(x, y, z) for x, y, z in path if t-.115 <= x <= stop+.09]
-        for i, (start, f0, s0) in enumerate(points):
+        points = [point for point in path if t-.115 <= point[0] <= stop+.09]
+        # Use the original video cadence, including frames with no visible hand.
+        # Avoid bridging a missing observation with a false gesture.
+        if len(points) < 3:
+            continue
+        gap_limit = min(MAX_FRAME_GAP, 1.6 * points[0][3])
+        for i, (start, f0, s0, _) in enumerate(points):
             if start > t+.04:
                 break
             for j in range(i+2, len(points)):
-                end, f1, s1 = points[j]
-                if end - points[j-1][0] > .055 or points[i+1][0]-start > .055:
+                end, f1, s1, _ = points[j]
+                if end - points[j-1][0] > gap_limit or points[i+1][0]-start > gap_limit:
                     break
                 if end < stop or end-start < .05:
                     continue
@@ -115,8 +133,20 @@ def _gesture(tracks, kind, fret, string, t, stop):
 
 
 def _mark(n, kind, video, detail):
+    n.pop('technique_suggestion', None)
+    n.pop('placement_alternative', None)
     n.update(technique=kind, technique_source='audio+video' if video else 'audio',
              technique_evidence=detail)
+
+
+def _keep_contact(n, kind, gesture):
+    """An audio-only articulation is insufficient to displace a supported finger."""
+    c = n.get('vision_contact')
+    if (gesture or not c or n.get('placement_conflict')
+            or c['score'] < (.60 if c['string'] else .70)):
+        return False
+    n['technique_suggestion'] = kind
+    return True
 
 
 def _bend(track, group, capo, tracks):
@@ -172,6 +202,10 @@ def _bend(track, group, capo, tracks):
             or (not gesture and (amount < .78 or middle < 3
                                  or np.count_nonzero(smooth > smooth[top]-.36) < 3))):
         return False
+    if any(not fret_allowed(target, n['fret'], capo) for target in group[1:]):
+        return False
+    if any(_keep_contact(target, 'bend', gesture) for target in group[1:]):
+        return False
     n['bend_semitones'] = round(float(amount)*2)/2
     _mark(n, 'bend', gesture, 'Rising pitch with sideways fingertip motion.' if gesture else
           'Continuous rise in pitch without a new attack.')
@@ -191,7 +225,9 @@ def _bend_start(track, candidates, target, previous_end, capo, tracks):
         start = dict(origin, string=target['string'], fret=target['fret']-distance)
         if _bend(track, [start, target], capo, tracks):
             start['end'] = target['end']
-            start['vision_used'] = start['technique_source'] == 'audio+video'
+            if target.get('physical_bounds'):
+                start['physical_bounds'] = target['physical_bounds']
+            start['vision_used'] = bool(start.get('physical_bounds') or start['technique_source'] == 'audio+video')
             return start
 
 
@@ -200,6 +236,7 @@ def _legato(samples, rate, prev, n, capo, tracks):
     t = n['start']
     fret = prev['fret'] + diff
     if (not 1 <= abs(diff) <= 4 or not -.02 <= t-prev['end'] <= .04
+            or not fret_allowed(n, fret, capo)
             or not 0 <= fret <= MAX_FRET-capo or 'technique' in n
             or prev.get('technique') in ('harmonic', 'bend') or t-prev['start'] < .1):
         return False
@@ -224,6 +261,8 @@ def _legato(samples, rate, prev, n, capo, tracks):
     if moved and not gesture and t >= prev['end']:
         return False
     if moved:
+        if _keep_contact(n, kind, gesture):
+            return False
         n.update(string=prev['string'], fret=fret)
         if t < prev['end']:
             prev.setdefault('detected_end', prev['end'])
@@ -238,7 +277,7 @@ def _legato(samples, rate, prev, n, capo, tracks):
 def _harmonic(samples, rate, n, capo, tracks):
     options = [(string, fret) for string, base in enumerate(TUNING, 1)
                for fret, offset in HARMONIC_INTERVALS.items() if base+capo+offset == n['pitch']
-               and fret+capo <= MAX_FRET]
+               and fret+capo <= MAX_FRET and fret_allowed(n, fret, capo)]
     t = n['start']
     if not options or n['end']-t < .26:
         return
@@ -260,38 +299,57 @@ def _harmonic(samples, rate, n, capo, tracks):
         gesture = _gesture(tracks, 'harmonic', fret+capo, string, t, t+.08)
         if gesture < 0 or (not gesture and (len(options) > 1 or ratio > .06 or not n.get('fret'))):
             continue
+        if ((string, fret) != (n.get('string'), n.get('fret'))
+                and _keep_contact(n, 'harmonic', gesture)):
+            continue
         n.update(string=string, fret=fret)
         _mark(n, 'harmonic', gesture, 'Clear ringing tone and a brief touch at the wire.'
               if gesture else 'Very weak upper partials at a natural harmonic pitch.')
         return
 
 
-def analyze(wav, notes, capo, observations, *, out_of_range=None, bend_candidates=()):
+def analyze(wav, notes, capo, observations, *, out_of_range=None, bend_candidates=(),
+            audio_reference=None):
     """Annotate played notes in place, returning any absorbed bend targets for review."""
     if not notes and not (out_of_range and observations):
         return []
     rate, samples = read(wav)
     samples = samples.astype(float)
+    track = _track(samples, rate)
+    if audio_reference:
+        _analyze(samples, rate, track, audio_reference, capo, [], None, bend_candidates)
+    absorbed = _analyze(samples, rate, track, notes, capo, observations, out_of_range, bend_candidates)
+    if audio_reference is not None:
+        compare_placements(notes, audio_reference)
+    for n in notes:
+        if n.get('technique_source') == 'audio+video':
+            n['vision_used'] = True
+        if n.get('vision_used'):
+            describe_placement(n)
+    return absorbed
+
+
+def _analyze(samples, rate, track, notes, capo, observations, out_of_range, bend_candidates):
     tracks = _fingers(observations)
     changed = False
     if out_of_range and tracks:
         # Some natural harmonics sound above the ordinary fret limit.
         # Require a visible touch and release for these extra events.
         for n in out_of_range.copy():
-            if n.get('reason') != 'out of range' or any(
+            if (n.get('reason') != 'out of range' and not n.get('range_conflict')) or any(
                     x['start'] < n['end'] and x['end'] > n['start'] for x in notes):
                 continue
             _harmonic(samples, rate, n, capo, tracks)
             if n.get('technique') == 'harmonic':
                 out_of_range.remove(n)
                 n.pop('reason')
+                n.pop('range_conflict', None)
                 n['vision_used'] = True
                 notes.append(n)
                 changed = True
         notes.sort(key=lambda x: x['start'])
     if not notes:
         return []
-    track = _track(samples, rate)
     bend_candidates = sorted(bend_candidates, key=lambda x: x['start'])
     absorbed = []
     # Never merge or relabel notes in a chord. Intervals that overlap the

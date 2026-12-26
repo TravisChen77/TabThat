@@ -40,5 +40,7 @@ The Chrome regression test transcribes 40 generated attacks. It checks 36
 names and four unnamed pairs. A new check on dense three-octave stacks
 reduced extra notes on the bright exercise from three to one while retaining
 47 of 47 expected pitches. The five texture variants still yielded 324 of
-325 hits and 25 extras. All 25 private recordings kept their previous
-note lists. Their chord names have no verified references.
+325 hits and 25 extras. In the isolated chord experiment all 25 private
+recordings kept their previous note lists. Their chord names have no
+verified references. See the [combined results](REPORT.md) for the later
+fast-note and tracking changes.

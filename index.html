@@ -7,10 +7,12 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/editor.css">
   <script src="/editor.js" defer></script>
+  <script src="/drafts.js" defer></script>
   <script src="/transport.js" defer></script>
   <script src="/chords.js" defer></script>
   <script src="/score.js" defer></script>
   <script src="/sheet.js" defer></script>
+  <script src="/calibration.js" defer></script>
   <script src="/intake.js" defer></script>
 </head>
 <body>
@@ -55,17 +57,18 @@
       <p id="guidance-note" hidden>Choose <strong>Calibrate video</strong> to track the fretting hand on a new clip. Auto uses saved tracking if available and otherwise analyzes audio alone.</p>
       <label id="attach" hidden>Vision JSONL for this recording<input id="vision" type="file" name="vision" accept=".jsonl"></label>
       <section id="calibration" hidden>
-        <h3>Mark two visible fret wires</h3>
-        <p id="cal-info"></p>
+        <h3>Mark the centers of two visible frets</h3>
+        <p id="cal-info" role="status"></p>
         <video id="preview" muted playsinline preload="auto" hidden></video>
         <canvas id="frame" hidden></canvas>
         <input type="range" id="frame-time" aria-label="Calibration frame time" min="0" max="1" step="0.01" value="0">
         <div class="row">
-          <label>First wire<input type="number" id="first" value="3" min="0" max="18"></label>
-          <label>Last wire<input type="number" id="last" value="12" min="1" max="19"></label>
+          <label>First fret<input type="number" id="first" value="3" min="1" max="18"></label>
+          <label>Last fret<input type="number" id="last" value="12" min="2" max="19"></label>
+          <button type="button" id="undo-point">Undo point</button>
           <button type="button" id="clear">Clear points</button>
         </div>
-        <small>The nut is wire 0. Count from the nut even with a capo. Use the slider to find a clear view.</small>
+        <small>Pick two frets far apart. Fret 1 is the first space after the nut, even with a capo. Click halfway between the metal strips.</small>
       </section>
       <div class="row between"><label class="inline"><input type="checkbox" id="blank"> Start with a blank tab for timing a manual session</label>
         <button class="primary" id="transcribe">Transcribe</button>
@@ -103,7 +106,7 @@
             <button id="tab-view" aria-pressed="true">Tab</button>
             <button id="music-view" aria-pressed="false">Sheet music</button>
           </div>
-          <div class="row"><button id="uncertain">Next low score</button><button id="follow" aria-pressed="true">Follow</button></div>
+          <div class="row"><button id="uncertain">Next flagged</button><button id="follow" aria-pressed="true">Follow</button></div>
         </div>
         <div id="rhythm" class="row" hidden>
           <span title="The beat grid affects sheet music and MusicXML only">Estimated rhythm</span>
@@ -132,10 +135,13 @@
       </div>
       <aside>
         <div id="watch" hidden>
-          <video id="video" muted playsinline preload="auto" aria-label="Original video"></video>
-          <button id="video-play" aria-label="Play or pause video"></button>
+          <div id="video-screen">
+            <video id="video" muted playsinline preload="auto" aria-label="Original video"></video>
+            <canvas id="tracking-layer" hidden aria-hidden="true"></canvas>
+            <button id="video-play" aria-label="Play or pause video"></button>
+            <span id="video-time"></span>
+          </div>
           <div id="tracking-label" hidden></div>
-          <span id="video-time"></span>
         </div>
         <section id="chord-card" class="panel" hidden>
           <div><small>Chord estimate</small><h2 id="chord-title"></h2>
@@ -184,7 +190,11 @@
         </section>
       </aside>
     </div>
-    <div class="row between foot"><span id="evidence"></span><span><mark>Amber</mark> · Model score below 0.5</span></div>
+    <div class="row between foot"><span id="evidence"></span><span><mark>Amber</mark> · Low audio score, uncertain placement or technique, or shortened sustain</span></div>
+    <div class="row foot" id="draft" hidden>
+      <span role="status" id="draft-status"></span>
+      <button id="discard-draft" type="button">Discard draft</button>
+    </div>
     <details><summary>Original predictions</summary><pre id="json"></pre></details>
   </section>
 </main>
