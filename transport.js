@@ -147,24 +147,83 @@ function syncVideo(force=false) {
 $('tracking').onclick = () => {
   const on = $('tracking').getAttribute('aria-pressed') !== 'true'
   $('tracking').setAttribute('aria-pressed', on)
+  $('tracking').textContent = on ? 'Hide tracking' : 'Show tracking'
   $('tracking-label').hidden = !on
+  $('tracking-layer').hidden = !on || !clip.tracking_trace
   if (on) showVideo(true)
   showTracking(audio.currentTime)
+}
+
+function paintTracking(pose) {
+  const layer = $('tracking-layer')
+  if (layer.hidden || !video.videoWidth) return
+  // Match the original aspect ratio. Both elements use object-fit:contain.
+  const scale = 1024 / Math.max(video.videoWidth, video.videoHeight)
+  const w = Math.round(video.videoWidth*scale), h = Math.round(video.videoHeight*scale)
+  if (layer.width !== w || layer.height !== h) {
+    layer.width = w
+    layer.height = h
+  }
+  const ctx = layer.getContext('2d')
+  ctx.clearRect(0,0,w,h)
+  if (!pose) return
+  if (pose.band) {
+    ctx.beginPath()
+    for (const [x,y] of pose.band) ctx.lineTo(x*w,y*h)
+    ctx.closePath()
+    const strong = pose.confidence >= .85
+    ctx.strokeStyle = strong ? '#b9fb63' : '#ffcc63'
+    ctx.fillStyle = strong ? '#b9fb6338' : '#ffcc6328'
+    ctx.lineWidth = 4
+    ctx.fill()
+    ctx.stroke()
+  }
+  ctx.font = 'bold 26px system-ui'
+  ctx.lineWidth = 5
+  ctx.strokeStyle = '#101624'
+  for (const [name,[u,v,,supported]] of Object.entries(pose.tips)) {
+    const x = w*u, y = h*v
+    ctx.beginPath()
+    ctx.arc(x,y,10,0,Math.PI*2)
+    ctx.fillStyle = supported ? '#b9fb63' : '#ffcc63'
+    ctx.stroke()
+    ctx.fill()
+    const letter = name[0].toUpperCase()
+    ctx.strokeText(letter,x+11,y-11)
+    ctx.fillText(letter,x+11,y-11)
+  }
 }
 
 function showTracking(t) {
   const label = $('tracking-label')
   if (label.hidden) return
-  const frame = clip.tip_trace.findLast(([time]) => time <= t)
-  const tips = frame && t - frame[0] <= (clip.tip_display_s ?? .06)
-    ? Object.entries(frame[1]).map(([finger,fret]) => finger[0].toUpperCase()+' '+Math.round(fret))
-    : []
+  const clock = video.paused || video.seeking ? t : video.currentTime
+  const frame = (clip.tracking_trace || clip.tip_trace)?.findLast(([time]) => time <= clock+.0001)
+  const data = frame && clock-frame[0] <= (clip.tip_display_s ?? .06) ? frame[1] : null
+  const pose = clip.tracking_trace && data
+  paintTracking(pose)
+  const tips = Object.entries(pose?.tips || data || {}).map(([finger,tip]) => {
+    const fret = pose ? tip[2] : Math.round(tip)
+    return finger[0].toUpperCase()+' '+(fret ?? '—')+(pose && fret && !tip[3] ? '?' : '')
+  })
+  const span = pose?.span ? '\nHand span  '+(pose.span[0] === pose.span[1]
+    ? pose.span[0]+' · one visible fret' : pose.span.join('–')+
+      (pose.confidence < .85 ? ' · partial evidence' : '')) : ''
   const active = notes.filter(n => n.start <= t && t < n.end)
-  const tabFrets = active.map(n => 'S'+n.string+' fret '+n.fret)
+  const review = clip.dropped.filter(n => n.range_conflict && n.start <= t && t < n.end)
+  const contacts = active.filter(n => n.vision_contact).map(n => tabPosition(n.vision_contact))
+  const limits = [...new Set([...active, ...review].filter(n => n.physical_bounds)
+    .map(n => n.physical_bounds.join('–')))]
+  const tabFrets = active.map(tabPosition)
   const position = active.find(n => n.position)?.position
   const state = position?.shift ? ' · Shift '+position.shift : position?.held ? ' · Bridged gap' : ''
-  label.textContent = 'Finger estimates  ' + (tips.join('   ') || 'unavailable') +
-    '\nTab  ' + (tabFrets.join(' / ') || '—') + state
+  const relative = clip.capo ? ' (capo '+clip.capo+')' : ''
+  label.textContent = 'Physical frets  ' + (tips.join('   ') || 'unavailable') + span +
+    (limits.length ? '\nEnforced at onset  ' + limits.join(' / ') :
+      active.length ? '\nEnforced at onset  No confirmed span' : '') +
+    (review.length ? '\nSent to review  ' + review.length : '') +
+    '\nOnset contacts'+relative+'  ' + (contacts.join(' / ') || '—') +
+    '\nTab'+relative+'  ' + (tabFrets.join(' / ') || '—') + state
 }
 
 function updateProgress() {
@@ -279,6 +338,7 @@ $('show-video').onclick = () => showVideo($('watch').hidden)
 video.onloadedmetadata = () => {
   $('show-video').hidden = !video.videoWidth
   showVideo(!!video.videoWidth)
+  showTracking(audio.currentTime)
 }
 video.onerror = () => {
   $('show-video').hidden = true

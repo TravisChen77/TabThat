@@ -19,13 +19,16 @@ Use trusted files on localhost. Uploads go to temporary storage. The editor save
 ## Review a recording
 
 1. Leave **Capo** blank for the manifest value or fret 0. Enter a physical capo fret to override it. String 1 is high E. Fret 0 is open relative to the capo. The physical fret limit is 19.
-2. For new videos, choose **Calibrate video** after [installing the optional tracker](VISION.md). Mark two numbered fret wires with four clicks. **Auto** reuses saved tracking in `out/vision/` and falls back to audio alone. With a manifest, Auto matches filename and checksum to a sample ID. Without one, it looks for the video's checksum in the first line of a JSONL file. You can also choose **Audio only** or **Attach vision file**. Check the status below the score for hand-position coverage.
+2. For new videos, choose **Calibrate video** after [installing the optional tracker](VISION.md). Pick two physical frets from 1–19. Click each E string halfway across each fret space and check the numbered grid. **Show tracking** lets you compare the fingertips, hand span and enforced limits with the video. **Auto** reuses saved tracking in `out/vision/` and falls back to audio alone. With a manifest, Auto matches filename and checksum to a sample ID. Without one, it looks for the video's checksum in the first line of a JSONL file. You can also choose **Audio only** or **Attach vision file**. Check the status below the score for hand-position coverage.
 3. Press **Play** or click the video. The moving blue line follows playback and sounding frets light up. Click the staff to seek, or use the scrubber, speed selector and repeat button. **Follow** scrolls to the playing row. The browser displays the original video locally when it supports the codec. The extracted audio and tab work independently of video playback.
 4. Switch between **Original** and **Synth** at any point. Select a fret or step with the arrow keys to preview one note. Original plays about 1.5 seconds of recording, starting up to half a second before the attack. Synth plays the selected pitch. During full playback it plays the edited tab. The inspector stays on the selected note.
-5. Amber marks model scores below 0.5, disputed contacts, fingers lifted for a position change and sustains shortened by vision. These scores are uncalibrated. Use **Next flagged** to review them. **Cycle fingering** checks all pitch-equivalent positions against the current tab, including strings freed by edits. Use **+ Chord note** for a missing voice and **+ At playhead** for a missed attack. Check dropped detections when a chord sounds thin. Edits reject same-string overlaps. **Undo** reverses changes.
+5. Use **Next flagged** to review amber notes. They include low audio scores, disputed contacts, close fingering choices, uncertain techniques and shortened sustains. **Cycle fingering** checks pitch-equivalent positions against the current tab and the physical fret limit at the attack. Type a string and fret directly to override a tracking mistake. Use **+ Chord note** for a missing voice and **+ At playhead** for a missed attack. Check dropped detections when a chord sounds thin. Edits reject same-string overlaps. **Undo** reverses changes.
 6. Use **Next technique** to check suggestions. Select a note and change **Technique** to add, correct or remove a marking. Set a hammer-on (`h7`) or pull-off (`p5`) on the destination note. A bend (`7b9`) starts at fret 7 and rises two semitones. A natural harmonic (`<7>`) gives the touch fret, relative to the capo. Supported nodes are 5, 7 and 12. See [detection and limitations](TECHNIQUES.md).
 7. Switch from **Tab** to **Sheet music**. Both views share the same performance and playhead. Adjust **BPM**, **Meter** and **First note on beat** to correct the estimated rhythm, then use **Print** for paper or PDF. The beat grid only changes the staff and MusicXML. Strums group distinct strings within 55 ms of the first attack.
 8. **Export** downloads edited ASCII text, MIDI, MusicXML or annotation JSON. MIDI and JSON preserve individual timings. For JSON, provide an ID like `TT-0002`. Save drafts under `02-annotations/pending/`. After checking the entire performance including technique markings, tick the verification box and save `TT-####.json` under `02-annotations/verified/`. Editing clears verification.
+
+Click a chord name above the tab to hear the full strum. Select a fret to inspect
+its [chord shape and sounding pitches](CHORDS.md#chord-names-and-shapes).
 
 ## Recover an edit
 
@@ -35,13 +38,15 @@ The browser saves note positions, timing, techniques, bend amounts, selection an
 
 ## How the draft is chosen
 
-The detector checks short isolated pitches for a fresh attack and a strong fundamental in the waveform. Fast playing, overlapping voices and overtones can still cause misses or extras.
+The detector checks isolated short notes for a fresh pluck. In quick single-note runs it also checks for a change in the dominant pitch, so a quieter note can follow a louder one without a volume spike. Select a note marked **Fast pitch change recovered** to compare it with the original at half speed. Overlapping voices, bends, ringing strings and very short attacks can still cause misses or extras.
 
-The audio pass selects notes. The fingering solver uses visual evidence to choose strings for those same attacks. Technique detection can then combine bend targets, identify legato transitions or recover a harmonic. The editor reports placement differences from the audio fingering pass. Only reviewed references can establish accuracy. The Day 3 batch results predate this integration.
+The audio pass detects pitches and attacks. A confirmed physical hand span limits every fretted note in the strum, even when a fingertip is partly obscured. Open strings remain available. If the pitches cannot fit together, the editor keeps a playable subset and lists the other pitches in **Review dropped detections**. A lone fingertip or missing tracking cannot establish a span. Technique detection can combine bend targets, identify legato transitions or recover a harmonic within the same limits. Only reviewed references can establish accuracy. The Day 3 batch results predate this integration.
 
 Strums use a 55 ms inclusive window anchored to the first attack, rounded to microseconds. A sounding note constrains the hand until its release, including across strums. The solver checks a seven-fret span and estimates the minimum number of fingers, allowing barres. If a new position requires lifting a finger, the inspector shows the earlier release. These checks approximate ordinary playing and can exclude unusual techniques.
 
-One broad hand range alone cannot cut more than 100 ms from an audio sustain. Larger cuts require strong contacts on both attacks or consistent ranges across a short overlapping run. The inspector shows the time lost. Optional recovered chord tones cannot cut a sustain. The [paired evaluation](EVALUATION.md) compares placement and release times on verified clips.
+**Show tracking** separates moving finger estimates in physical frets from the contacts accepted at each onset and the final tab. Contacts and tab positions are relative to the capo. The inspector shows the audio note score separately from the evidence for a fret and string. All scores are heuristic. The summary describes the original prediction before edits.
+
+One broad hand range alone cannot cut more than 100 ms from an audio sustain. For longer overlaps, the solver weighs support at both attacks and checks whether the previous pitch keeps ringing. Consistent hand ranges can support a short run. Recovered chord tones cannot cut a sustain. The inspector shows the time lost. The [paired evaluation](EVALUATION.md) compares placement and release times on verified clips.
 
 For the original predictions including confidence, alternatives and dropped notes, expand **Original predictions** or call the API.
 
@@ -78,6 +83,6 @@ For an optional end-to-end browser test, keep the editor running on port 8000 an
 .venv/bin/python browser_smoke.py --port 8000
 ```
 
-This creates a temporary MP4 from the scale fixture and checks playback, seeking, looping, technique edits, switching views, print generation, downloads, the phone layout, blank tabs, draft recovery and fingering alternatives after edits.
+This creates a temporary MP4 from the scale fixture and checks playback, seeking, looping, technique edits, chord previews, calibration, switching views, print generation, downloads, the phone layout, blank tabs, draft recovery and fingering alternatives after edits.
 
-[Day 3 results](DAY3.md) · [Per-clip diagnostics](EVAL-DAY3.md) · [Model comparison](MODEL_COMPARISON.md) · [Chord checks](CHORDS.md) · [Day 2 report](REPORT.md)
+[Latest results](REPORT.md) · [Day 3 results](DAY3.md) · [Per-clip diagnostics](EVAL-DAY3.md) · [Model comparison](MODEL_COMPARISON.md) · [Chord checks](CHORDS.md)

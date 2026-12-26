@@ -47,6 +47,98 @@ class TechniqueTests(unittest.TestCase):
     def save(self, audio):
         write(self.wav, RATE, (22000*audio).astype('int16'))
 
+    def test_moving_tip_can_confirm_a_bend_without_forcing_a_fret(self):
+        from fingering import physical_bounds
+        from hints import apply_hints
+        from techniques import _fingers, _gesture
+
+        rows = list(frames(0, .6, lambda t: (6.55, 2 + np.clip((t-.2)*5, 0, 1))))
+        for row in rows:
+            row.update(source_checksum='abc', hand_fret_range=dict(
+                method='fingertips', low=7, high=7, absolute=True, confidence=.5))
+            row['fingers']['ring'].update(physical_fret=7, fret_position=6.55,
+                                          range_supported=False, contact='unknown')
+        path = self.wav.with_suffix('.jsonl')
+
+        def gesture():
+            path.write_text('\n'.join(map(json.dumps, rows)))
+            notes = [dict(start=.2, end=.55, pitch=66, confidence=.9)]
+            observations = []
+            apply_hints(notes, path, 'abc', 1, observations=observations)
+            self.assertIsNone(physical_bounds(notes[0]))
+            self.assertFalse(notes[0].get('contacts'))
+            return _gesture(_fingers(observations), 'bend', 7, 2, .2, .4)
+
+        self.assertEqual(gesture(), 1)
+        rows[9]['tracking_lost'] = True
+        self.assertEqual(gesture(), 0)
+
+    def test_audio_legato_and_harmonics_do_not_rewrite_supported_frets(self):
+        for pitches, contacts, suggestion in [
+            ((67, 69), ((2, 8), (1, 5)), 'hammer_on'),
+            ((69, 67), ((1, 5), (2, 8)), 'pull_off'),
+            ((76,), ((2, 17),), 'harmonic')
+        ]:
+            with self.subTest(suggestion=suggestion):
+                audio = np.zeros(RATE)
+                events = []
+                for i, (pitch, (s, f)) in enumerate(zip(pitches, contacts)):
+                    t = .25+.3*i
+                    if len(pitches) == 1:
+                        tone(audio, t, .6, pitch, partials=(1., .03, .01))
+                    else:
+                        tone(audio, t, .3, pitch, .53**i)
+                    events.append(dict(start=t, end=.56 if i == 0 and len(pitches) == 2 else .85,
+                                       pitch=pitch, confidence=.9, contacts=[(s, f, .89)]))
+                self.save(audio)
+                reference = []
+                notes, _ = assign(events, audio_reference=reference)
+                analyze(self.wav, notes, 0, [], audio_reference=reference)
+                self.assertEqual(tuple((n['string'], n['fret']) for n in notes), contacts)
+                self.assertNotIn('technique', notes[-1])
+                self.assertEqual(notes[-1]['technique_suggestion'], suggestion)
+                self.assertEqual(notes[-1]['vision_contact']['score'], .89)
+                self.assertEqual([n['vision_changed'] for n in notes],
+                                 [n['string'] != a['string'] for n, a in zip(notes, reference)])
+
+    def test_confirmed_gesture_refreshes_contact_and_final_comparison(self):
+        audio = np.zeros(RATE)
+        tone(audio, .25, .6, 76, partials=(1., .03, .01))
+        self.save(audio)
+        reference = []
+        notes, _ = assign([dict(start=.25, end=.85, pitch=76, confidence=.9,
+                                contacts=[(2, 17, .89)])], audio_reference=reference)
+        self.assertTrue(notes[0]['vision_changed'])
+        trace = list(frames(0, 1, lambda t: (12, 1 if t <= .3 else 3)))
+        analyze(self.wav, notes, 0, trace, audio_reference=reference)
+        n = notes[0]
+        self.assertEqual((n['string'], n['fret'], n['technique']), (1, 12, 'harmonic'))
+        self.assertTrue(n['placement_conflict'])
+        self.assertIn('string 2, fret 17', n['vision_evidence'])
+        self.assertFalse(n['vision_changed'])
+        self.assertNotIn('audio_position', n)
+
+    def test_techniques_cannot_move_a_note_outside_the_observed_frets(self):
+        for pitches, expected, bounds in [
+            ((67, 69), [(2, 8), (1, 5)], (5, 8, .95)),
+            ((76,), [(2, 17)], (16, 18, .95))
+        ]:
+            audio = np.zeros(RATE)
+            events = []
+            for i, pitch in enumerate(pitches):
+                t = .25+.3*i
+                if len(pitches) == 1:
+                    tone(audio, t, .6, pitch, partials=(1., .03, .01))
+                else:
+                    tone(audio, t, .3, pitch, .53**i)
+                events.append(dict(start=t, end=.56 if i == 0 and len(pitches) == 2 else .85,
+                                   pitch=pitch, confidence=.9, hand_range=bounds))
+            self.save(audio)
+            notes, _ = assign(events)
+            analyze(self.wav, notes, 0, [])
+            self.assertEqual([(n['string'], n['fret']) for n in notes], expected)
+            self.assertNotIn('technique', notes[-1])
+
     def test_real_decoder_with_articulations_and_picked_controls(self):
         audio = np.zeros(RATE*10)
         tone(audio, .25, .6, 69, bend=2)

@@ -55,8 +55,10 @@ class ChordTests(unittest.TestCase):
                     for k, p in enumerate(pitches)]
         hits = sum(any(abs(t-n['start']) <= .05 and p == n['pitch'] for n in data['notes'])
                    for t, p in expected)
-        self.assertGreaterEqual(hits, 46)
-        self.assertLessEqual(len(data['notes'])-hits, 5)
+        self.assertEqual(hits, len(expected))
+        self.assertLessEqual(len(data['notes'])-hits, 1)
+        self.assertEqual(sorted(n['pitch'] for n in data['notes'] if n['start'] < 1),
+                         sorted(BRIGHT_CHORDS[0]))
         self.assertTrue(any(d['reason'] == 'possible harmonic' for d in data['dropped']))
 
     def test_strum_columns_do_not_hide_repeated_strings_or_chain(self):

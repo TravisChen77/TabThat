@@ -11,7 +11,7 @@ import wave
 from vision_bridge import analyze_video
 
 from imageio_ffmpeg import get_ffmpeg_exe
-from detect import detect
+from detect import detect, sustain_probe
 from fingering import assign
 from timing import columns
 from hints import MAX_FRAME_GAP, MissingChecksum, apply_hints, frame_period
@@ -87,7 +87,7 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
         for n in detected:
             n['end'] = min(n['end'], duration)
         usable = [n for n in detected if 'reason' not in n]
-        observations, trace = [], []
+        observations, trace, tracking = [], [], []
         warning = None
         offset = 0.
         try:
@@ -100,10 +100,14 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
                 checksum = file_checksum(source)
             metadata['vision_summary'] = warning or apply_hints(
                 usable, vision_path, checksum, max(duration, container_duration), offset,
-                observations=observations, trace=trace if include_audio else None)
+                observations=observations, trace=trace if include_audio else None,
+                tracking=tracking if include_audio else None)
             if trace:
                 metadata['tip_trace'] = trace
-                period = frame_period([t for t, _ in trace])
+            if any(frame for _, frame in tracking):
+                metadata['tracking_trace'] = tracking
+            if trace or tracking:
+                period = frame_period([t for t, _ in tracking or trace])
                 metadata['tip_display_s'] = min(MAX_FRAME_GAP, max(.06, period * 1.05))
         except MissingChecksum:
             vision_path = None
@@ -115,14 +119,38 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
             vision_path = None
             metadata['vision_fallback'] = True
             metadata['vision_summary'] = 'Audio only. Could not align vision with this recording.'
-        notes, dropped = assign(usable, capo)
+        audio_reference = [] if vision_path else None
+        notes, dropped = assign(usable, capo, sustain=sustain_probe(wav) if vision_path else None,
+                                audio_reference=audio_reference)
         absorbed = analyze(wav, notes, capo, observations, out_of_range=dropped,
-                           bend_candidates=bend_candidates)
+                           bend_candidates=bend_candidates, audio_reference=audio_reference)
         dropped.extend(absorbed)
     if vision_path:
         used = sum(bool(n.get('vision_used')) for n in notes)
         changed = sum(n.get('vision_changed', False) for n in notes)
-        metadata['vision_summary'] += f' {used} played notes had hints. {changed} changed string vs audio alone.'
+        contacts = [n['vision_contact'] for n in notes if n.get('vision_contact')]
+        exact = sum(c['string'] is not None for c in contacts)
+        conflicts = sum(bool(n.get('placement_conflict')) for n in notes)
+        close = sum(bool(n.get('placement_alternative')) for n in notes)
+        uncertain = sum(bool(n.get('ambiguous_contact')) for n in notes)
+        limited = sum(bool(n.get('physical_bounds')) for n in notes)
+        reviewed = sum(bool(n.get('range_conflict')) for n in dropped)
+        metadata['vision_counts'] = dict(played=len(notes), guided=used, string_and_fret=exact,
+                                         fret_only=len(contacts)-exact, changed=changed,
+                                         conflicts=conflicts, ambiguous=close, ambiguous_contacts=uncertain,
+                                         range_limited=limited, range_conflicts=reviewed)
+        metadata['vision_summary'] += (
+            f' {used} of {len(notes)} played notes used guidance. '
+            f'{exact} had string and fret evidence, {len(contacts)-exact} had fret evidence only. '
+            f'{changed} changed string vs audio alone.')
+        if conflicts or close:
+            metadata['vision_summary'] += f' {conflicts} contact conflicts, {close} close choices.'
+        if uncertain:
+            metadata['vision_summary'] += f' Unclear finger assignment on {uncertain} chord notes.'
+        if limited or reviewed:
+            metadata['vision_summary'] += f' Physical fret limits applied to {limited} played notes.'
+        if reviewed:
+            metadata['vision_summary'] += f' {reviewed} could not fit. See Review dropped detections.'
         cuts = [n['audio_end'] - n['end'] for n in notes if n.get('audio_end', 0) > n['end']]
         if cuts:
             metadata['vision_summary'] += f' {len(cuts)} shorter sustains ({sum(cuts):.3f} s total).'
@@ -154,7 +182,9 @@ def render(notes, dropped):
             row = note['string'] - 1
             fret = tab_token(note)
             if ((note.get('confidence') is not None and note['confidence'] < .5)
-                    or note.get('placement_conflict') or note.get('damped')
+                    or note.get('placement_conflict') or note.get('placement_alternative')
+                    or note.get('ambiguous_contact')
+                    or note.get('technique_suggestion') or note.get('damped')
                     or note.get('audio_end', 0) > note.get('end', 0)):
                 highlights.append([row, len(lines[row]), len(fret)])
             column[row] = fret.ljust(width, '-')

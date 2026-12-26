@@ -17,6 +17,40 @@ def post(path):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_strummed_chord_outside_observed_frets_goes_to_review(self):
+        import json
+        from unittest.mock import patch
+        from pipeline import file_checksum
+        from synth import generate_chords
+
+        with TemporaryDirectory() as folder:
+            wav = Path(folder) / 'chord.wav'
+            with patch('synth.CHORDS', [(50, 54, 57, 61, 66)]):
+                generate_chords(wav, duration=.55)
+            audio = post(wav).json()
+            self.assertEqual([line[2] for line in audio['tab'].splitlines()], list('22245-'))
+            frame = dict(mode='manual', source_checksum=file_checksum(wav),
+                         hand_fret_range=dict(absolute=True, low=6, high=8, confidence=.93),
+                         wires=[dict(number=i, supported=True) for i in range(13)],
+                         strings=[dict(number=i, supported=True) for i in range(6, 0, -1)],
+                         fingers={name: dict(visible=True, contact='possible', fret=fret,
+                                             string=string, confidence=.86)
+                                  for name, string, fret in [('index', 3, 6), ('middle', 4, 7), ('ring', 2, 7)]})
+            for score in (.93, .65):
+                if score == .65:
+                    frame['hand_fret_range'].update(method='fingertips', confidence=score)
+                trace = '\n'.join(json.dumps(dict(frame, time_s=i/30)) for i in range(30))
+                response = client.post('/transcribe', files={
+                    'file': (wav.name, wav.read_bytes()), 'vision': ('limits.jsonl', trace.encode())})
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertEqual([line[2] for line in data['tab'].splitlines()], list('-767--'))
+                self.assertEqual(data['vision_counts']['range_limited'], 3)
+                self.assertEqual(data['vision_counts']['range_conflicts'], 2)
+                self.assertEqual(sorted(n['pitch'] for n in data['dropped'] if n.get('range_conflict')),
+                                 [50, 54])
+                self.assertIn('Review dropped detections', data['vision_summary'])
+
     def test_synthetic_uploads(self):
         with TemporaryDirectory() as folder:
             wav = Path(folder) / 'input.wav'

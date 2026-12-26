@@ -20,3 +20,27 @@ Run `.venv/bin/python -m unittest test_chords test_day2.ChordTests` for regressi
 ## Local recordings
 
 Reprocessing all 25 checksum-matched videos with the same three vision files gave the same 1,352 played notes as the earlier Day 3 batch. The conservative filter leaves ambiguous cases for review. In particular, it does not resolve the seven overlapping detections in TT-0006 at 1.846 seconds. Soft upper strings, strong overtones and bass roll-off remain difficult to distinguish. Human-verified labels are needed to measure real-world effects.
+
+## Chord names and shapes
+
+Select a name above the tab to preview the whole strum using Original or Synth.
+Select any fret in a group to inspect the six strings, low E on the left.
+A circle means open. A cross means no attack was detected on that string.
+The diagram follows the current edited fingering, including mistakes.
+Names use sounding pitches and shapes use capo-relative frets.
+
+The editor matches distinct pitch classes in each 55 ms attack group against
+common chord shapes. It prefers the bass as root when several names fit.
+It allows a missing fifth in seventh chords and marks inversions with slash
+bass. Ambiguous groups can remain unnamed. A fifth alone gets a power chord
+label even if other notes were missed. This does not analyze longer arpeggios
+or sustain across separate attacks. Labels are editor-only.
+
+The Chrome regression test transcribes 40 generated attacks. It checks 36
+names and four unnamed pairs. A new check on dense three-octave stacks
+reduced extra notes on the bright exercise from three to one while retaining
+47 of 47 expected pitches. The five texture variants still yielded 324 of
+325 hits and 25 extras. In the isolated chord experiment all 25 private
+recordings kept their previous note lists. Their chord names have no
+verified references. See the [combined results](REPORT.md) for the later
+fast-note and tracking changes.

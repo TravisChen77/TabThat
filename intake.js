@@ -74,7 +74,7 @@ setUp().catch(() => status('message','Review set unavailable. Choose a recording
 function readableTitle(name) {
   return name.replace(/\.[^.]+$/, '').replace(/[_-]+/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2')
 }
-function wireNumbers() { return [$('first').valueAsNumber, $('last').valueAsNumber] }
+function fretNumbers() { return [$('first').valueAsNumber, $('last').valueAsNumber] }
 
 function paintFrame() {
   if (availability === false) return
@@ -83,24 +83,10 @@ function paintFrame() {
   frame.height = preview.videoHeight
   const ctx = frame.getContext('2d')
   ctx.drawImage(preview, 0, 0)
-  const r = frame.width / 90
-  ctx.lineWidth = r / 3
-  ctx.strokeStyle = '#c2fc5a'
-  ctx.fillStyle = ctx.strokeStyle
-  ctx.beginPath()
-  for (const p of points) ctx.lineTo(...p)
-  if (points.length === 4) ctx.closePath()
-  ctx.stroke()
-  for (const p of points) {
-    ctx.beginPath()
-    ctx.arc(...p, r, 0, Math.PI*2)
-    ctx.fill()
-  }
   frame.hidden = false
-  const [a,b] = wireNumbers()
-  const prompts = [a+' at the thick E', b+' at the thick E', b+' at the thin E', a+' at the thin E']
-  $('cal-info').textContent = points.length === 4 ? 'Ready to track from this frame.' :
-    'Point '+(points.length+1)+' of 4 · Click wire '+prompts[points.length]+' string.'
+  fretCalibration.draw(ctx, points, fretNumbers())
+  $('cal-info').textContent = fretCalibration.prompt(points, fretNumbers())
+  $('undo-point').disabled = $('clear').disabled = !points.length
 }
 preview.onloadeddata = () => {
   slider.max = Math.max(0, preview.duration-.05)
@@ -114,11 +100,12 @@ slider.oninput = () => {
   preview.currentTime = slider.valueAsNumber
 }
 frame.onclick = e => {
-  if (points.length === 4 || preview.seeking) return
+  if (points.length === 4 || preview.seeking || !fretCalibration.valid(fretNumbers())) return
   const box = frame.getBoundingClientRect()
   points.push([(e.clientX-box.left)*frame.width/box.width, (e.clientY-box.top)*frame.height/box.height])
   paintFrame()
 }
+$('undo-point').onclick = () => { points.pop(); paintFrame() }
 $('clear').onclick = () => { points = []; paintFrame() }
 $('first').oninput = $('last').oninput = $('clear').onclick
 guidance.onchange = () => {
@@ -127,7 +114,7 @@ guidance.onchange = () => {
   $('attach').hidden = guidance.value !== 'attach'
   $('calibration').hidden = guidance.value !== 'manual'
   if (!$('calibration').hidden) {
-    status('cal-info','Choose a video with two visible fret wires.')
+    status('cal-info','Choose a video with two visible frets.')
     paintFrame()
     if (availability === false) status('cal-info','Install the optional tracker from VISION.md first.',true)
   }
@@ -145,10 +132,10 @@ $('upload').onsubmit = async e => {
   if (guidance.value === 'auto') form.set('auto_hints','true')
   const tracking = guidance.value === 'manual'
   if (tracking) {
-    const frets = wireNumbers()
-    if (availability === false || points.length !== 4 || preview.seeking || !(frets[0]<frets[1]))
-      return status('message','Check tracker setup, wire numbers and four points, or use audio only.',true)
-    form.set('calibration', JSON.stringify({corners:points, frets, time_s:preview.currentTime,
+    const frets = fretNumbers()
+    if (availability === false || preview.seeking || !fretCalibration.grid(points, frets))
+      return status('message','Check tracker setup, fret numbers and four points, or use audio only.',true)
+    form.set('calibration', JSON.stringify({...fretCalibration.payload(points, frets), time_s:preview.currentTime,
       width:frame.width, height:frame.height}))
   }
   for (const name of ['capo','sample_id']) if (!form.get(name)) form.delete(name)
@@ -161,9 +148,13 @@ $('upload').onsubmit = async e => {
     const response = await check(await fetch('/transcribe',{method:'POST',body:form}))
     const {audio_url, ...data} = await response.json()
     clip = data
-    $('tracking').hidden = blank || !clip.tip_trace?.length
-    $('tracking').setAttribute('aria-pressed', 'false')
-    $('tracking-label').hidden = true
+    $('tracking').hidden = blank || !/\.(mov|mp4)$/i.test(source.name) ||
+      !(clip.tip_trace?.length || clip.tracking_trace?.length || clip.notes.some(n => n.vision_contact ||
+        n.physical_bounds) || clip.dropped.some(n => n.range_conflict))
+    const overlay = !$('tracking').hidden && !!clip.tracking_trace?.some(([,pose]) => pose)
+    $('tracking').setAttribute('aria-pressed', overlay)
+    $('tracking').textContent = overlay ? 'Hide tracking' : 'Show tracking'
+    $('tracking-layer').hidden = $('tracking-label').hidden = !overlay
     notes = blank ? [] : data.notes.map(n=>({...n}))
     beforeAdd = null
     $('review').hidden = blank || !clip.dropped.length
@@ -173,7 +164,7 @@ $('upload').onsubmit = async e => {
     $('export-id').value = clip.sample_id || ''
     $('fret').max = 19-clip.capo
     $('title').textContent = readableTitle(clip.source_filename)
-    $('evidence').textContent = blank ? 'Manual session' : clip.vision_summary
+    $('evidence').textContent = blank ? 'Manual session' : (clip.vision_counts ? 'Original prediction · ' : '') + clip.vision_summary
     $('json').parentElement.hidden = blank
     $('json').textContent = JSON.stringify(clip,null,2)
     openEditor()

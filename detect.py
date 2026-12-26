@@ -1,11 +1,11 @@
 """Run one Basic Pitch inference, then check ambiguous chord tones against audio."""
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 import numpy as np
 from scipy.io.wavfile import read
 
-from timing import STRUM_US, onset_us, same_attack
+from timing import STRUM_US, attacks, onset_us, same_attack
 from fingering import TUNING
 
 
@@ -42,6 +42,48 @@ def strengths(samples, rate, start):
         return float(local.max()/scale)
 
     return peak
+
+
+def sustain_probe(wav):
+    """Measure whether a distinct partial of an older note survives a new attack."""
+    rate, samples = read(wav)
+    width = round(.1 * rate)
+    window = np.hanning(width)
+    size = 8192
+
+    @lru_cache(maxsize=128)
+    def spectrum(start):
+        return abs(np.fft.rfft(samples[start:start+width] * window, size))
+
+    @lru_cache(maxsize=1024)
+    def ringing(previous, current, t):
+        left = round(rate * t) - width
+        right = round(rate * (t + .035))
+        if left < 0 or right + width > len(samples) or previous == current:
+            return None
+        before, after = spectrum(left), spectrum(right)
+        hz = 440 * 2**((previous - 69) / 12)
+        incoming = 440 * 2**((current - 69) / 12)
+        # A 100 ms Hann window cannot separate close fundamentals. Use
+        # a higher partial only when it is distinct from the new note.
+        floor = max(1., before.max() * .12)
+        for k in (1, 2, 3):
+            freq = hz * k
+            if abs(freq - max(1, round(freq / incoming)) * incoming) < 23:
+                continue
+            center = round(freq * size / rate)
+            radius = max(2, round(center * .012))
+            band = slice(center-radius, center+radius+1)
+            initial = before[band].max()
+            if initial < floor:
+                continue
+            peak = after[band]
+            if peak.argmax() in (0, len(peak)-1) and peak.max() > .15 * initial:
+                continue
+            return float(np.clip((peak.max() / initial - .15) / .55, 0, 1))
+        return None
+
+    return ringing
 
 
 def possible_harmonic(note, group, peak):
@@ -91,6 +133,71 @@ def fresh_pluck(samples, rate, start, pitch):
     return strengths(window, rate, 0)(pitch, require_peak=False) >= .65
 
 
+def pitch_transition(samples, rate, note):
+    """Check for a new dominant pitch, even when the previous note was louder."""
+    t, target = note['start'], note['pitch']
+    size = round(.048*rate)
+    starts = np.rint((t + np.array([-.066, -.048, 0, .014, .028, .042])) * rate).astype(int)
+    if starts[0] < 0 or starts[-1]+size > len(samples):
+        return False
+    frames = samples[starts[:, None] + np.arange(size)] * np.hanning(size)
+    spectrum = abs(np.fft.rfft(frames, n=8192))
+    # Interpolate the peak so close semitones on the bass strings remain distinct.
+    # Cover the guitar's lowest fundamental through its upper partials.
+    low, high = round(55*8192/rate), round(1600*8192/rate)
+    k = spectrum[:, low:high].argmax(axis=1) + low
+    left, peak, right = (spectrum[np.arange(len(k)), k+i] for i in (-1, 0, 1))
+    delta = .5 * (right-left) / np.maximum(2*peak-left-right, 1e-10)
+    hz = (k + np.clip(delta, -.5, .5)) * rate / 8192
+    matches = abs(69 + 12*np.log2(hz/440) - target) <= .55
+    return not matches[:2].any() and np.count_nonzero(matches[2:]) >= 2
+
+
+def connected_run(samples, rate, notes, candidates):
+    """Recover short pitches only inside a fast, changing single-note line."""
+    events = [n for n in notes if 'reason' not in n]
+    rejected = [n for n in notes if 'reason' in n]
+    for n in sorted(candidates, key=lambda x: -x['confidence']):
+        t = n['start']
+        if not (40 <= n['pitch'] <= 83 and n['confidence'] >= .16
+                and .04 <= n['end']-t <= .15):
+            continue
+        # A weaker decode must not reinstate a rejected overtone.
+        if any(n['pitch'] == old['pitch'] and same_attack(t, old['start']) for old in rejected):
+            continue
+        # A sustain can cover a quick excursion and return. A second onset
+        # of the same pitch needs an independent pluck (checked separately).
+        if any(same_attack(t, old['start']) or
+               (n['pitch'] == old['pitch'] and abs(t-old['start']) < .10)
+               for old in events):
+            continue
+        ringing = [v for v in events if v['start'] < t < v['end']-.08]
+        if ringing and (len(ringing) > 1 or ringing[0]['end']-ringing[0]['start'] > .35
+                        or n['confidence'] < .4):
+            continue
+        if pitch_transition(samples, rate, n):
+            events.append(dict(n, short_attack=True, connected_attack=True))
+
+    run = []
+    for group in attacks(events) + [[]]:
+        n = group[0] if len(group) == 1 else None
+        if run and (not n or n['start']-run[-1]['start'] > .17
+                    or abs(n['pitch']-run[-1]['pitch']) > 7):
+            pitches = {v['pitch'] for v in run}
+            if (len(run) >= 4 and len(pitches) >= 3 and max(pitches)-min(pitches) >= 4
+                    and sum(v['confidence'] >= .4 for v in run) >= 2):
+                for i, v in enumerate(run):
+                    if not v.get('connected_attack'):
+                        continue
+                    # Weak model evidence needs a real attack on both sides.
+                    if v['confidence'] < .3 and i in (0, len(run)-1):
+                        continue
+                    notes.append(v)
+            run = []
+        if n:
+            run.append(n)
+
+
 def short_attacks(output, samples, rate, notes):
     """Supplement isolated plucks without treating chord partials as a new strum."""
     fast = decode(output, length=3)
@@ -101,8 +208,14 @@ def short_attacks(output, samples, rate, notes):
             continue
         if any(same_attack(t, old['start']) for old in notes):
             continue
+        # A split onset and its sustain can be just over one strum apart.
+        # Require a second pluck before treating both as repeated picks.
+        if any(old['pitch'] == pitch and t < old['start'] < t+.10
+               and not fresh_pluck(samples, rate, old['start'], pitch) for old in notes):
+            continue
         if fresh_pluck(samples, rate, t, pitch):
             notes.append(dict(n, short_attack=True))
+    connected_run(samples, rate, notes, fast + decode(output, .3, .17, 3))
 
 
 def _partials(samples, rate, start):
@@ -121,6 +234,23 @@ def _partials(samples, rate, start):
             levels.append(band.max() if len(band) and 0 < band.argmax() < len(band)-1 else 0.)
         return levels
     return measure
+
+
+def flag_octave_stack(notes, samples, rate):
+    """Check the highest of three octaves in a dense strum for independent partials."""
+    for n in notes:
+        p = n['pitch']
+        if 'reason' in n or not 64 <= p <= 83 or n['confidence'] >= .55:
+            continue
+        pitches = {v['pitch'] for v in notes if 'reason' not in v
+                   and same_attack(v['start'], n['start'])}
+        if len(pitches) < 5 or not {p-12, p-24} <= pitches or max(pitches) != p:
+            continue
+        peak = strengths(samples, rate, n['start'])
+        level = peak(p)
+        if (0 < level < .6*max(peak(p-12), peak(p-24))
+                and peak(p+12) < .22*level and max(peak(p+19),peak(p+24)) < .08*level):
+            n['reason'] = 'possible upper overtone in octave stack'
 
 
 def flag_resonance(notes, samples, rate):
@@ -248,9 +378,6 @@ def detect(wav, *, refine=True, capo=0, bend_candidates=None):
     notes = decode(output)
     if not refine:
         return notes
-    short_attacks(output, samples, rate, notes)
-    if not notes:
-        return notes
 
     # Retain suspected overtones as reviewable events. The audio app
     # normalizes to 22050 Hz, so the first few partials are in band.
@@ -295,6 +422,8 @@ def detect(wav, *, refine=True, capo=0, bend_candidates=None):
             if nearby == {pitch-28, pitch-16} and n['confidence'] < .32:
                 n['reason'] = 'possible fifth harmonic of an octave pair'
             notes.append(dict(n, recovered=True))
+    flag_octave_stack(notes, samples, rate)
     flag_resonance(notes, samples, rate)
     flag_open_resonance(notes, samples, rate, capo)
+    short_attacks(output, samples, rate, notes)
     return notes

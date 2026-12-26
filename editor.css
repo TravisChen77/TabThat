@@ -105,8 +105,10 @@ button.note.sounding {background:var(--blue); color:white}
 .cursor::before {content:''; position:absolute; width:2px; left:7.5px; inset-block:0; background:var(--blue)}
 .cursor::after {content:''; position:absolute; border:5px solid transparent; border-top-color:var(--blue); left:3.5px; top:0}
 aside {display:grid; gap:1rem}
-#watch {background:#101624; border-radius:14px; position:relative; overflow:hidden; aspect-ratio:16/9}
-#video {width:100%; height:100%; object-fit:contain; display:block}
+#watch {background:#101624; border-radius:14px; overflow:hidden}
+#video-screen {position:relative; aspect-ratio:16/9}
+#video,#tracking-layer {width:100%; height:100%; object-fit:contain; display:block; position:absolute; inset:0}
+#tracking-layer {pointer-events:none}
 #video-play {position:absolute; inset:0; width:100%; border:0; background:transparent; border-radius:0}
 #video-play:hover {background:#ffffff0c}
 #video-time {position:absolute; right:.65rem; bottom:.65rem; padding:.18rem .48rem; color:white; background:#101623d9; border-radius:5px; font-size:.8rem; pointer-events:none}
@@ -134,7 +136,8 @@ kbd {padding:2px 5px; background:#edf1f6; border-radius:4px; color:var(--navy)}
 @media(max-width:900px){
   #studio {grid-template-columns:100%}
   aside {display:contents}
-  #watch {grid-row:1; width:100%; max-height:32vh}
+  #watch {grid-row:1; width:100%}
+  #video-screen {width:100%; max-height:32vh}
   #tab {height:352px}
 }
 @media(max-width:640px){
@@ -194,7 +197,21 @@ kbd {padding:2px 5px; background:#edf1f6; border-radius:4px; color:var(--navy)}
   #paper .note.selected .notehead {filter:none}
 }
 #tracking-label {
-  position:absolute; left:.55rem; top:.55rem; right:.55rem; width:fit-content;
-  padding:.35rem .55rem; border-radius:6px; color:white; background:#101623e8;
+  padding:.55rem .8rem; color:white; border-top:1px solid #364361;
   font:600 .77rem/1.55 ui-monospace,monospace; white-space:pre-wrap; pointer-events:none
 }
+.staff.named {margin-top:80px}
+.staff.named .tick::before {margin-top:-56px}
+button.chord-tag {position:absolute; top:-37px; transform:translateX(-50%); border:0; padding:2px 6px; font-size:13px; line-height:1.2; min-height:22px; color:#006458; background:#dcf5ed; border-radius:5px; z-index:3}
+button.chord-tag:hover {background:#bcf0dd}
+#chord-card {display:flex; align-items:center; justify-content:space-between; gap:8px; padding:14px 20px; flex-wrap:wrap}
+#chord-title {color:#006458; margin:.15rem 0}
+#chord-tones {font-size:.8rem; max-width:180px}
+#hear-chord {margin-top:8px; min-height:30px; font-size:.82rem; padding:.3rem .6rem}
+#shape {display:flex; justify-content:space-between; width:116px; height:calc(var(--rows)*19px); margin:20px 8px 2px 32px; position:relative; background:repeating-linear-gradient(#92a2b6 0 1px, transparent 1px 19px); box-shadow:0 1px #92a2b6}
+#shape::before {content:attr(data-first); position:absolute; right:105%; top:1px; color:var(--muted); font-size:11px}
+#shape span {position:relative; width:1px; background:#9aabbd}
+#shape b {position:absolute; transform:translate(-50%,-50%); top:-12px; color:var(--muted); font-size:13px}
+#shape .finger {display:grid; place-items:center; border-radius:50%; background:#006458; color:white; width:17px; height:17px; font-size:10px}
+#shape .finger.chosen {background:var(--blue)}
+#shape .open.chosen {color:var(--blue)}

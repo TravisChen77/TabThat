@@ -10,9 +10,11 @@ from pathlib import Path
 import cv2 as cv
 import numpy as np
 
+from calibration import FRET_CENTERS, wire_bounds
+
 W, H = 900, 120
 DEFAULT_MAX_SIDE = 1280
-MAX_FRET = 19
+STRING_ROWS = np.linspace(9, H - 9, 6)
 CONTACT_SPEED_LIMIT = 2
 MIN_CUTOFF = 1.0
 BETA = 0.05
@@ -27,6 +29,24 @@ def project(matrix, points):
 def grid(count):
     distances = 1 - 2 ** (-np.arange(count + 1) / 12)
     return W * distances / distances[-1]
+
+
+def calibration_board(data, clicks):
+    """Map the four clicked string positions to the full inclusive fret span."""
+    first, last = wire_bounds(data)
+    count = last - first
+    if data.get("calibration_mode") == FRET_CENTERS:
+        # Expand in rectified neck coordinates. Perspective and fret width
+        # differ at each end, and the E strings sit inside the board edges.
+        xs = grid(count)
+        left, right = xs[:2].mean(), xs[-2:].mean()
+        top, bottom = STRING_ROWS[[0, -1]]
+        centers = np.float32([[left, top], [right, top], [right, bottom], [left, bottom]])
+        transform = cv.getPerspectiveTransform(centers, clicks)
+        clicks = project(transform, RECT)
+        if not np.isfinite(clicks).all() or not cv.isContourConvex(clicks):
+            raise ValueError("Check the fret centers and click order.")
+    return first, count, clicks
 
 
 def peaks(strip, support):
@@ -56,6 +76,13 @@ def motion(prev, gray, quad, hands=()):
         return None
     nxt, ok, err = cv.calcOpticalFlowPyrLK(prev, gray, pts, None)
     good = ((ok == 1) & (err < 20)).ravel()
+    if good.sum() < 8:
+        return None
+    # A moving hand can cover a feature or pull it onto a neighboring
+    # fret. Keep only correspondences that return to the original point.
+    pts, nxt = pts[good], nxt[good]
+    back, ok, _ = cv.calcOpticalFlowPyrLK(gray, prev, nxt, None)
+    good = (ok.ravel() == 1) & (np.linalg.norm(back - pts, axis=2).ravel() < 1.5)
     if good.sum() < 8:
         return None
     mat, inliers = cv.findHomography(pts[good], nxt[good], cv.RANSAC, 2)
@@ -99,17 +126,23 @@ def assign_wire_peaks(expected, observed):
 
 def geometry(gray, quad, count, hands=()):
     matrix = cv.getPerspectiveTransform(quad, RECT)
-    strip = cv.warpPerspective(gray, matrix, (W, H))
+    # See both edges of the outermost fret wires, even at x=0 and x=W.
+    pad = 12
+    padded = matrix.copy()
+    padded[0] += pad * padded[2]
+    size = W + 2 * pad, H
+    strip = cv.warpPerspective(gray, padded, size)
     # Never take the crop boundary or a passing finger edge as a fret wire.
     valid = np.ones_like(strip)
     height, width = gray.shape
-    if (quad < 0).any() or (quad >= [width - 1, height - 1]).any():
-        valid = cv.warpPerspective(np.ones_like(gray), matrix, (W, H))
+    bounds = project(np.linalg.inv(padded), [[0, 0], [size[0], 0], [size[0], H], [0, H]])
+    if (bounds < 0).any() or (bounds >= [width - 1, height - 1]).any():
+        valid = cv.warpPerspective(np.ones_like(gray), padded, size)
     for hand in hands:
-        hull = cv.convexHull(np.int32(project(matrix, hand)))
+        hull = cv.convexHull(np.int32(project(padded, hand)))
         cv.fillConvexPoly(valid, hull, 0)
     support = cv.erode(valid, np.ones((7, 7), np.uint8)).astype(bool)
-    observed = peaks(strip, support)
+    observed = peaks(strip, support) - pad
     expected = grid(count)
     assigned = assign_wire_peaks(expected, observed)
     matched = np.isfinite(assigned)
@@ -127,13 +160,15 @@ def geometry(gray, quad, count, hands=()):
         xs[left] = detected[0] + (expected[left] - anchors[0]) * left_scale
         xs[right] = detected[-1] + (expected[right] - anchors[-1]) * right_scale
     strength = ((abs(cv.Sobel(strip, cv.CV_32F, 0, 1)) > 45) & support).mean(axis=1)
-    rows = np.linspace(9, H - 9, 6)
+    rows = STRING_ROWS.copy()
     found = []
     for i, y in enumerate(rows.astype(int)):
-        k = y - 6 + strength[y - 6 : y + 7].argmax()
-        found.append(bool(strength[k] > 0.27))
+        window = strength[y - 6 : y + 7]
+        found.append(bool(window.max() > 0.27))
         if found[-1]:
-            rows[i] = k
+            # Center the string between its two strong edges.
+            edges = np.flatnonzero(window >= max(.27, .6 * window.max()))
+            rows[i] = y - 6 + np.average(edges, weights=window[edges])
     return (matrix, xs, matched.tolist(), rows, found), observed
 
 
@@ -190,62 +225,68 @@ def align_wires(quad, matrix, xs, observed, hands):
     return aligned
 
 
-def estimate_fret_range(points, in_frame, board, first, index_speed):
+def select_hand(hands, board, previous_uv, frame_size):
+    """Prefer fingers reaching across the strings, anywhere along the neck."""
     mat, xs, _, _, _ = board
-    first_wire = 0 if first is None else first
-    last_wire = first_wire + len(xs) - 1
-    lower_limit, upper_limit = first_wire - 3, last_wire + 3
+    tips = np.array(list(TIPS.values()))
+    candidates = []
+    for hand in hands:
+        if not np.isfinite(hand).all():
+            continue
+        uv = project(mat, hand)
+        x, y = uv[tips].T
+        visible = ((hand >= 0) & (hand < frame_size)).all(axis=1)
+        on_neck = (visible[tips] & (x > xs[0]) & (x <= xs[-1])
+                   & (y >= 0) & (y <= H))
+        if not on_neck.any():
+            continue
+        # Reward fingers pointing across the neck. Do not assume which
+        # hand is fretting, or prefer the center of the calibrated span.
+        across = abs(y - uv[tips-1, 1]) >= .05 * H
+        score = float(on_neck.sum() + (on_neck & visible[tips-1] & across).sum())
+        spread = np.ptp(np.interp(x[on_neck], xs, np.arange(len(xs))))
+        if .6 <= spread <= 5:
+            score += 1
+        same_hand = False
+        if previous_uv is not None:
+            # Compare the palm in guitar coordinates so camera motion and
+            # the resolution of the recording don't change the match.
+            palm = [0, 5, 9, 13, 17]
+            delta = (uv[palm] - previous_uv[palm]) / [np.median(np.diff(xs)), H]
+            distance = np.median(np.linalg.norm(delta, axis=1))
+            same_hand = distance < 1.
+            if same_hand:
+                score += 6 * (1 - distance)
+        candidates.append((score, hand, same_hand))
+    if not candidates:
+        return None, False
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    if len(candidates) > 1 and candidates[0][0] - candidates[1][0] < .5:
+        # Two equally plausible hands without a reliable identity match.
+        return None, False
+    return candidates[0][1:]
 
-    estimates = []
-    for fallback, tip in enumerate(TIPS.values()):
-        finger = slice(tip - 3, tip + 1)
-        landmarks = points[finger][in_frame[finger]]
-        if len(landmarks) < 2:
-            continue
-        uv = project(mat, landmarks)
-        # Cropped clips can include the picking hand with no fretting hand.
-        # A finger far above or below the neck cannot anchor the hand position.
-        if not ((uv[:, 1] >= -0.5 * H) & (uv[:, 1] <= 1.5 * H)).any():
-            continue
-        x = uv[:, 0]
-        # Use the nearest interval to extrapolate beyond the end wires.
-        left = np.clip(np.searchsorted(xs, x, side="right") - 1, 0, len(xs) - 2)
-        frets = left + (x - xs[left]) / (xs[left + 1] - xs[left])
-        finite = frets[np.isfinite(frets)]
-        if len(finite) < 2:
-            continue
-        surviving = finite[np.abs(finite - np.median(finite)) <= 2]
-        if len(surviving) < 2:
-            continue
-        low = float(surviving.min() + first_wire - 0.5 - fallback)
-        high = low + 3.5
-        spread = float(np.ptp(surviving))
-        # Scale the retained fraction by cluster width and fallback distance.
-        confidence = (len(surviving) / 4) * 1.5 / max(1.5, spread) * 0.85**fallback
-        extrapolation = max(0.0, first_wire - low, high - last_wire)
-        confidence *= 1.0 - min(extrapolation, 3.0) / 6.0
-        if index_speed is not None and index_speed > CONTACT_SPEED_LIMIT:
-            confidence *= 0.7
 
-        if low > upper_limit or high < lower_limit:
-            continue
-        low = max(low, lower_limit, 0)
-        high = min(high, upper_limit, MAX_FRET)
-        if low > high:
-            continue
-        estimates.append((low, high, confidence))
-    if not estimates:
+def estimate_fret_range(fingers, absolute):
+    """Measure the span of the tips over the board, including covered frets."""
+    tips = [p for p in fingers.values() if p.get("physical_fret") is not None]
+    if not tips:
         return None
-    # Prefer a cluster of agreeing fingers over an isolated landmark.
-    center = np.median([a for a, _, _ in estimates])
-    cluster = [row for row in estimates if abs(row[0] - center) <= 2]
-    if not cluster:
+    frets = [p["physical_fret"] for p in tips]
+    low, high = min(frets), max(frets)
+    if high - low > 7:
         return None
-    weights = [w for _, _, w in cluster]
-    low, high = np.average([pair[:2] for pair in cluster], axis=0, weights=weights)
-    confidence = max(weights) * len(cluster) / len(estimates)
-    return dict(low=float(low), high=float(high), center=float((low + high) / 2),
-                confidence=float(confidence), absolute=first is not None)
+    # A resting hand need not occupy one successive fret per finger. A
+    # single tip, a moving hand or an obscured endpoint is only a weak cue.
+    supported = {p["physical_fret"] for p in tips if p["range_supported"]}
+    if low != high and {low, high} <= supported:
+        confidence = .9
+    elif supported:
+        confidence = .65
+    else:
+        confidence = .5
+    return dict(method="fingertips", low=low, high=high, center=(low + high) / 2,
+                confidence=confidence, absolute=absolute)
 
 
 def neck_crop(quad, width, height):
@@ -274,41 +315,26 @@ class Fingers:
         self.last = -1
 
     def update(self, hands, board, first, top, t, frame_size):
-        points = None
-        if hands:
-
-            def cost(hand):
-                uv = project(board[0], hand[list(TIPS.values())])
-                score = np.median(np.linalg.norm((uv - [W / 2, H / 2]) / [W, H], axis=1))
-                if self.previous is not None and t - self.last <= .15:
-                    score += min(.5, np.linalg.norm(hand[0] - self.previous[0]) / 250)
-                return score
-
-            if board is not None:
-                points = min(hands, key=cost)
-            elif self.previous is not None:
-                points = min(
-                    hands, key=lambda hand: np.linalg.norm(hand[0] - self.previous[0])
-                )
-            else:
-                points = hands[0]
-        if board is not None and not anchored(board):
-            board = None
-        old = self.previous if t - self.last <= 0.15 else None
         dt = max(0.001, t - self.last)
         previous_uv = None
-        if board is not None and self.previous_board is None:
-            old = None
-        if old is not None and board is not None:
+        if self.previous_board is not None and dt <= .15:
+            previous_uv = project(self.previous_board, self.previous)
+        points, same_hand = (None, False) if board is None else select_hand(
+            hands, board, previous_uv, frame_size
+        )
+        old = None
+        if same_hand:
             # Carry the filter history with the guitar before smoothing.
-            previous_uv = project(self.previous_board, old)
             inverse = np.linalg.inv(board[0])
             old = project(inverse, previous_uv)
             self.previous_raw = project(inverse @ self.previous_board, self.previous_raw)
+        else:
+            previous_uv = None
+        supported_board = board is not None and anchored(board)
         if points is not None:
-            self.previous_board = board[0] if board is not None else None
+            self.previous_board = board[0] if supported_board else None
             raw = points
-            if old is not None and np.linalg.norm(points[0] - old[0]) < 100:
+            if old is not None:
                 rate = 2 * np.pi * dt
                 derivative_alpha = rate / (1 + rate)  # 1 Hz derivative cutoff
                 velocity = (raw - self.previous_raw) / dt
@@ -317,7 +343,6 @@ class Fingers:
                 alpha = rate * cutoff / (1 + rate * cutoff)
                 points = old + alpha * (raw - old)
             else:
-                old = None
                 self.velocity = np.zeros_like(raw)
             self.previous_raw = raw
             self.previous, self.last = points, t
@@ -329,10 +354,7 @@ class Fingers:
             ).all(axis=1)
         else:
             self.previous = self.previous_board = None
-        if old is None:
-            previous_uv = None
         output = {}
-        index_speed = None
         for name, tip in TIPS.items():
             pred = output[name] = dict(
                 xy=None,
@@ -341,29 +363,47 @@ class Fingers:
                 string=None,
                 confidence=0.0,
                 contact="unknown",
+                range_supported=False,
             )
             if not pred["visible"]:
                 continue
             pred["xy"] = points[tip].tolist()
-            if board is None or not in_frame[tip - 1]:
+            if not supported_board or not in_frame[tip - 1]:
                 continue
             mat, xs, matched, rows, found = board
             (x, y), joint = project(mat, points[[tip, tip - 1]])
             pred["uv"] = [float(x / W), float(y / H)]
             i = int(np.searchsorted(xs, x))
-            if not 0 < i < len(xs) or not 0 <= y <= H or previous_uv is None:
+            if not 0 < i < len(xs) or not 0 <= y <= H:
                 continue
-            if not (matched[i - 1] or matched[i]):
+            raw_x, raw_y = project(mat, raw[[tip]])[0]
+            # Never turn a smoothing delay into a contact on an intermediate fret.
+            if not xs[i-1] < raw_x <= xs[i] or not 0 <= raw_y <= H:
                 continue
-            phase = (x - xs[i - 1]) / (xs[i] - xs[i - 1])
+            spacing = xs[i] - xs[i-1]
+            phase = (x - xs[i-1]) / spacing
+            pred["physical_fret"] = (first or 0) + i
             j = int(abs(rows - y).argmin())
             distance = abs(rows[j] - y)
-            speed = np.linalg.norm(previous_uv[tip] - [x, y]) / dt / H
-            if name == "index":
-                index_speed = speed
+            # Retain measured geometry even while the tip is still settling.
+            if first is not None:
+                pred["fret_position"] = round(float(first + i - 1 + phase), 4)
+            if top and rows[0] <= y <= rows[-1]:
+                row = float(np.interp(y, rows, np.arange(6)))
+                pred["string_position"] = round(1 + row if top == 1 else 6 - row, 4)
+            if previous_uv is None or not (matched[i - 1] or matched[i]):
+                continue
+            # Normalize longitudinal motion by the local fret width. The
+            # same movement must not look slower when more frets are selected.
+            dx, dy = previous_uv[tip] - [x, y]
+            speed = np.hypot(dx / spacing, dy / H) / dt
+            pred["range_supported"] = bool(
+                speed <= CONTACT_SPEED_LIMIT and .1 < phase < .93
+                and any(matched[:i]) and any(matched[i:])
+            )
             orientation = abs(y - joint[1]) / (1 + np.linalg.norm(joint - [x, y]))
             if (
-                not 0.1 < phase < 0.93
+                not 0.05 < phase < 0.98
                 or speed > CONTACT_SPEED_LIMIT
                 or distance > 9
                 or orientation < 0.18
@@ -375,16 +415,15 @@ class Fingers:
                 pred["fret"] = first + i
             if top and found[j] and sum(found) >= 4 and distance < 6:
                 pred["string"] = j + 1 if top == 1 else 6 - j
-            reliability = (
-                0.45 + 0.2 * orientation + 0.15 * matched[i] + 0.1 * found[j]
-            ) / (1 + 0.4 * speed)
+            # Distance across the neck affects string identity independently
+            # of the tip's location between two wires.
+            reliability = (0.7 + 0.2 * orientation) / (1 + 0.4 * speed)
+            if not 0.1 < phase < 0.93:
+                pred["near_wire"] = True
+                reliability *= .85
+            pred["fret_confidence"] = round(float(reliability), 3)
             pred["confidence"] = round(float(reliability * (1 - distance / 24)), 3)
-        hand_fret_range = None
-        if board is not None and points is not None:
-            hand_fret_range = estimate_fret_range(
-                points, in_frame, board, first, index_speed
-            )
-        return points, output, hand_fret_range
+        return points, output, estimate_fret_range(output, first is not None)
 
 
 def label(frame, p, message):
@@ -434,11 +473,14 @@ def overlay(frame, record, connections):
     board_lines = []
     board_labels = []
     for group, color in (("wires", (0, 230, 255)), ("strings", (255, 190, 50))):
-        for item in record[group]:
+        for i, item in enumerate(record[group]):
             line = np.int32(item["line"])
             line_color = color if item["supported"] else (135, 135, 135)
             board_lines.append((line, False, line_color))
-            if item["number"] is not None:
+            if group == "wires" and i and item["number"] is not None:
+                previous = record[group][i - 1]["line"][0]
+                board_labels.append(((previous + line[0]) / 2, str(item["number"])))
+            elif group == "strings" and item["number"] is not None:
                 board_labels.append((line[0], str(item["number"])))
     if "corners" in record:
         outline = np.rint(record["corners"]).astype(np.int32)
@@ -475,10 +517,10 @@ def calibrate(frame, args):
     preview = cv.resize(frame, None, fx=scale, fy=scale)
     first, last = args.pick
     prompts = [
-        f"Wire {first}, string 6 edge",
-        f"Wire {last}, string 6 edge",
-        f"Wire {last}, string 1 edge",
-        f"Wire {first}, string 1 edge",
+        f"Fret {first} center, thick E",
+        f"Fret {last} center, thick E",
+        f"Fret {last} center, thin E",
+        f"Fret {first} center, thin E",
     ]
     clicks = []
     window = "Fretboard calibration"
@@ -510,7 +552,8 @@ def calibrate(frame, args):
                 corners = np.float32(clicks) / scale
                 if cv.isContourConvex(corners):
                     return dict(
-                        corners=corners.tolist(), frets=args.pick, first_string=6
+                        corners=corners.tolist(), frets=args.pick, first_string=6,
+                        calibration_mode=FRET_CENTERS,
                     )
                 clicks.clear()
     finally:
@@ -567,8 +610,7 @@ def run(args):
     prev = writer = None
     prev_hands = ()
     if args.pick:
-        if not 0 <= args.pick[0] < args.pick[1] <= MAX_FRET:
-            raise ValueError("Pick two increasing wire numbers from 0 to 19")
+        wire_bounds(dict(frets=args.pick, calibration_mode=FRET_CENTERS))
         if start_frame:
             cap.set(cv.CAP_PROP_POS_FRAMES, start_frame)
             ok, selection = cap.read()
@@ -588,21 +630,19 @@ def run(args):
         ):
             raise ValueError("Video and calibration aspect ratios differ.")
         calibration_quad *= [frame_w / width, frame_h / height]
-    first, last = data["frets"]
-    count = last - first
     top = data.get("first_string")
     if (
         calibration_quad.shape != (4, 2)
+        or not np.isfinite(calibration_quad).all()
         or not cv.isContourConvex(calibration_quad)
         or (calibration_quad < 0).any()
         or (calibration_quad > [frame_w, frame_h]).any()
-        or not 0 <= first < last <= MAX_FRET
         or top not in (None, 1, 6)
     ):
         raise ValueError("Invalid calibration")
     # Calibration files use input pixels. Tracking uses the resized frame.
-    calibration_quad *= frame_scale
-    quad = calibration_quad
+    calibration_quad *= [resized_size[0] / frame_w, resized_size[1] / frame_h]
+    first, count, quad = calibration_board(data, calibration_quad)
     expected_wires = grid(count)
     alignment_tolerance = 0.16 * wire_spacing(expected_wires)
     wire_history = deque(maxlen=5)
@@ -633,7 +673,7 @@ def run(args):
                     if not writer.isOpened():
                         raise RuntimeError("Cannot create MP4")
                 record = dict(
-                    frame=frames, time_s=t, mode="unknown", wires=[], strings=[]
+                    frame=frames, time_s=t, frame_size=[w, h], mode="unknown", wires=[], strings=[]
                 )
                 if frames == 0:
                     record["source_checksum"] = checksum
@@ -802,7 +842,7 @@ if __name__ == "__main__":
         nargs=2,
         type=int,
         metavar=("FIRST", "LAST"),
-        help="Click endpoints of two known wires on the calibration frame",
+        help="Click the thick and thin E strings at the centers of two frets (1–19)",
     )
     parser.add_argument("--start-frame", type=int, default=0, help="Calibration frame for --pick, zero-based")
     parser.add_argument("--out", type=Path, default=Path("out/vision"))

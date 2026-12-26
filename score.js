@@ -16,7 +16,8 @@ function tabText(n) {
 function columnWidth(col) {
   let chars = 2
   for (let s=1;s<=6;s++) if (col[s]) chars = Math.max(chars, tabText(col[s]).length)
-  return 10*chars + 10
+  const label = chords.get(col)?.name || ''
+  return Math.max(10*chars + 10, label.length*9+18)
 }
 function interpolate(value, from, to) {
   let i = 1
@@ -25,8 +26,8 @@ function interpolate(value, from, to) {
   return to[i-1] + Math.max(0,Math.min(1,frac)) * (to[i]-to[i-1])
 }
 function revealRow(row) {
-  const top = row.offsetTop - 32
-  if (top < tab.scrollTop || top + row.offsetHeight + 46 > tab.scrollTop + tab.clientHeight)
+  const top = row.offsetTop - (row.classList.contains("named") ? 64 : 32)
+  if (top < tab.scrollTop || row.offsetTop + row.offsetHeight + 14 > tab.scrollTop + tab.clientHeight)
     tab.scrollTop = Math.max(0, top - 8)
 }
 function moveHead(t) {
@@ -68,6 +69,7 @@ function drawScore(columns) {
     }
     const el = document.createElement('div')
     el.className = 'staff'
+    if (group.some(col=>chords.get(col)?.name)) el.classList.add('named')
     tab.append(el)
     const times = group.map(c=>c.start)
     const xs = times.map((t,i)=>100*(centers[i]+(width-used)*(t-start)/(end-start))/width)
@@ -100,6 +102,21 @@ function drawScore(columns) {
       el.append(tick)
     }
     for (const col of group) {
+      const chord = chords.get(col)
+      if (chord?.name) {
+        const tag = document.createElement('button')
+        tag.className = 'chord-tag'
+        tag.textContent = chord.name
+        tag.style.left = position(col.start)+'%'
+        tag.title = 'Preview '+chord.name+' · '+chord.voices.map(n=>noteName(n.pitch)).join(' ')
+        tag.onclick = e => {
+          e.stopPropagation()
+          if (!canLeaveNote()) return
+          select(chord.voices[0])
+          previewChord(chord)
+        }
+        el.append(tag)
+      }
       for (let s=1;s<=6;s++) {
         const n = col[s]
         if (!n) continue
