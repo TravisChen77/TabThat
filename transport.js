@@ -161,11 +161,13 @@ function showTracking(t) {
     : []
   const active = notes.filter(n => n.start <= t && t < n.end)
   const contacts = active.filter(n => n.vision_contact).map(n => tabPosition(n.vision_contact))
+  const limits = [...new Set(active.filter(n => n.physical_bounds).map(n => n.physical_bounds.join('–')))]
   const tabFrets = active.map(tabPosition)
   const position = active.find(n => n.position)?.position
   const state = position?.shift ? ' · Shift '+position.shift : position?.held ? ' · Bridged gap' : ''
   const relative = clip.capo ? ' (capo '+clip.capo+')' : ''
   label.textContent = 'Physical frets  ' + (tips.join('   ') || 'unavailable') +
+    (limits.length ? '\nEnforced at onset  ' + limits.join(' / ') : '') +
     '\nOnset contacts'+relative+'  ' + (contacts.join(' / ') || '—') +
     '\nTab'+relative+'  ' + (tabFrets.join(' / ') || '—') + state
 }

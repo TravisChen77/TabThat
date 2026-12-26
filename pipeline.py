@@ -129,9 +129,12 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
         conflicts = sum(bool(n.get('placement_conflict')) for n in notes)
         close = sum(bool(n.get('placement_alternative')) for n in notes)
         uncertain = sum(bool(n.get('ambiguous_contact')) for n in notes)
+        limited = sum(bool(n.get('physical_bounds')) for n in notes)
+        reviewed = sum(bool(n.get('range_conflict')) for n in dropped)
         metadata['vision_counts'] = dict(played=len(notes), guided=used, string_and_fret=exact,
                                          fret_only=len(contacts)-exact, changed=changed,
-                                         conflicts=conflicts, ambiguous=close, ambiguous_contacts=uncertain)
+                                         conflicts=conflicts, ambiguous=close, ambiguous_contacts=uncertain,
+                                         range_limited=limited, range_conflicts=reviewed)
         metadata['vision_summary'] += (
             f' {used} of {len(notes)} played notes used guidance. '
             f'{exact} had string and fret evidence, {len(contacts)-exact} had fret evidence only. '
@@ -140,6 +143,10 @@ def transcribe(source, capo=0, vision_path=None, *, include_audio=False, checksu
             metadata['vision_summary'] += f' {conflicts} contact conflicts, {close} close choices.'
         if uncertain:
             metadata['vision_summary'] += f' Unclear finger assignment on {uncertain} chord notes.'
+        if limited or reviewed:
+            metadata['vision_summary'] += f' Physical fret limits applied to {limited} played notes.'
+        if reviewed:
+            metadata['vision_summary'] += f' {reviewed} could not fit. See Review dropped detections.'
         cuts = [n['audio_end'] - n['end'] for n in notes if n.get('audio_end', 0) > n['end']]
         if cuts:
             metadata['vision_summary'] += f' {len(cuts)} shorter sustains ({sum(cuts):.3f} s total).'

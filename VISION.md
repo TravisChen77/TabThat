@@ -44,6 +44,10 @@ tool and attach its JSONL to the original upload.
 
 ## How hints reach the score
 
+**Physical fret limits.** At each attack, an accepted measured hand range with a score of at least 0.85 restricts fretted notes to the whole physical frets inside its endpoints. Two or more fingertips on distinct frets can narrow that interval when each agrees with the onset for at least three frames and a majority of the nearby stable observations. Without a strong hand range, those fingertip bounds require repeated contact evidence. A single tip, a broad position inferred across a gap or a weak hand estimate alone cannot impose a limit.
+
+The solver checks the physical fret by adding the capo to the tab fret. An open string needs no fretting finger and stays eligible. For example, with a capo at 2 and physical limits 6–8, fretted choices are 4–6 in the tab. A pitch without a legal position or a voice that cannot fit the chord goes to **Review dropped detections** with its original timing and pitch. Automatic articulations and **Cycle fingering** respect the limit. A manual edit can override it.
+
 The tracker projects the previous hand into the current fretboard view before smoothing. It measures fingertip motion relative to the board, so a camera pan or zoom with a stationary hand should preserve contact. Missing hands or unreliable board geometry break the contact history. Regenerate older JSONL files to benefit from the motion correction.
 
 The importer estimates frame spacing from video timestamps. It looks for a supported frame within 55 ms of the attack and at least two observations of the same finger at the same fret. Neighboring attacks split the available contact frames at their midpoint. A skipped timestamp can span up to 2.1 frame periods, capped at 125 ms. A lost board or missing finger breaks contact continuity. A finger visible at the right fret but still moving at the onset can get reduced support if it settles immediately afterward.

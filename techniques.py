@@ -10,7 +10,7 @@ import numpy as np
 from scipy.io.wavfile import read
 
 from fingering import (HARMONIC_INTERVALS, MAX_FRET, TUNING, add_alternatives,
-                       compare_placements, describe_placement)
+                       compare_placements, describe_placement, fret_allowed)
 from hints import _range, MAX_FRAME_GAP, frame_period
 
 
@@ -197,6 +197,8 @@ def _bend(track, group, capo, tracks):
             or (not gesture and (amount < .78 or middle < 3
                                  or np.count_nonzero(smooth > smooth[top]-.36) < 3))):
         return False
+    if any(not fret_allowed(target, n['fret'], capo) for target in group[1:]):
+        return False
     if any(_keep_contact(target, 'bend', gesture) for target in group[1:]):
         return False
     n['bend_semitones'] = round(float(amount)*2)/2
@@ -218,7 +220,9 @@ def _bend_start(track, candidates, target, previous_end, capo, tracks):
         start = dict(origin, string=target['string'], fret=target['fret']-distance)
         if _bend(track, [start, target], capo, tracks):
             start['end'] = target['end']
-            start['vision_used'] = start['technique_source'] == 'audio+video'
+            if target.get('physical_bounds'):
+                start['physical_bounds'] = target['physical_bounds']
+            start['vision_used'] = bool(start.get('physical_bounds') or start['technique_source'] == 'audio+video')
             return start
 
 
@@ -227,6 +231,7 @@ def _legato(samples, rate, prev, n, capo, tracks):
     t = n['start']
     fret = prev['fret'] + diff
     if (not 1 <= abs(diff) <= 4 or not -.02 <= t-prev['end'] <= .04
+            or not fret_allowed(n, fret, capo)
             or not 0 <= fret <= MAX_FRET-capo or 'technique' in n
             or prev.get('technique') in ('harmonic', 'bend') or t-prev['start'] < .1):
         return False
@@ -267,7 +272,7 @@ def _legato(samples, rate, prev, n, capo, tracks):
 def _harmonic(samples, rate, n, capo, tracks):
     options = [(string, fret) for string, base in enumerate(TUNING, 1)
                for fret, offset in HARMONIC_INTERVALS.items() if base+capo+offset == n['pitch']
-               and fret+capo <= MAX_FRET]
+               and fret+capo <= MAX_FRET and fret_allowed(n, fret, capo)]
     t = n['start']
     if not options or n['end']-t < .26:
         return
@@ -326,13 +331,14 @@ def _analyze(samples, rate, track, notes, capo, observations, out_of_range, bend
         # Some natural harmonics sound above the ordinary fret limit.
         # Require a visible touch and release for these extra events.
         for n in out_of_range.copy():
-            if n.get('reason') != 'out of range' or any(
+            if (n.get('reason') != 'out of range' and not n.get('range_conflict')) or any(
                     x['start'] < n['end'] and x['end'] > n['start'] for x in notes):
                 continue
             _harmonic(samples, rate, n, capo, tracks)
             if n.get('technique') == 'harmonic':
                 out_of_range.remove(n)
                 n.pop('reason')
+                n.pop('range_conflict', None)
                 n['vision_used'] = True
                 notes.append(n)
                 changed = True

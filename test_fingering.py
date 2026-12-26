@@ -74,10 +74,57 @@ class FingeringTests(unittest.TestCase):
         notes, dropped = assign([note(41), note(83)])
         self.assertEqual((len(notes), len(dropped)), (1, 1))
 
-    def test_hint_preserves_recovered_voice(self):
+    def test_weak_hint_preserves_recovered_voice_and_strong_bounds_limit_the_chord(self):
         events = [note(40), note(46), dict(note(63), recovered=True, confidence=.3)]
-        guided, _ = assign([dict(n, hand_range=(7, 10.5, .95)) for n in events])
+        guided, _ = assign([dict(n, hand_range=(7, 10.5, .65)) for n in events])
         self.assertEqual([n['pitch'] for n in guided], [40, 46, 63])
+        guided, review = assign([dict(n, hand_range=(7, 10.5, .95)) for n in events])
+        self.assertEqual([n['pitch'] for n in guided], [40, 63])
+        self.assertEqual([n['pitch'] for n in review], [46])
+        self.assertIn('outside physical frets 7–10', review[0]['reason'])
+
+    def test_physical_frets_6_to_8_constrain_every_voice_without_audio_fallback(self):
+        # In high-to-low tab order these pitches previously gave 2 2 2 4 5 X.
+        pitches = (66, 61, 57, 54, 50)
+        for contacts in ([], [(2, 7, .89), (3, 6, .89), (4, 7, .89)]):
+            events = [dict(note(p), hand_range=(6, 8, .95), contacts=contacts) for p in pitches]
+            reference = []
+            played, review = assign(events, audio_reference=reference)
+            self.assertEqual(sorted((n['string'], n['fret']) for n in reference),
+                             [(1, 2), (2, 2), (3, 2), (4, 4), (5, 5)])
+            self.assertEqual(sorted((n['string'], n['fret']) for n in played),
+                             [(2, 7), (3, 6), (4, 7)])
+            self.assertEqual(sorted(n['pitch'] for n in review), [50, 54])
+            self.assertTrue(all(n['range_conflict'] for n in review))
+            self.assertTrue(all(n['physical_bounds'] == (6, 8) for n in played + review))
+            self.assertTrue(all(c['fret'] in (0, 6, 7, 8) for n in played for c in n['candidates']))
+
+    def test_range_beats_conflicting_contact_and_uses_physical_capo_coordinates(self):
+        # F#4 at capo 2 can be open, B fret 5 (physical 7) or G fret 9 (physical 11).
+        event = dict(note(66), hand_range=(6, 8, .95), contacts=[(3, 11, .99)])
+        played, dropped = assign([event], capo=2)
+        self.assertFalse(dropped)
+        self.assertEqual((played[0]['string'], played[0]['fret']), (2, 5))
+        self.assertEqual({c['fret'] for c in played[0]['candidates']}, {0, 5})
+        self.assertNotIn('vision_contact', played[0])
+
+    def test_impossible_fret_does_not_discard_valid_neighbors_or_invent_a_pitch(self):
+        events = [dict(note(p, i, i+.5), hand_range=(6, 8, .9))
+                  for i, p in enumerate([61, 54, 66])]
+        played, review = assign(events)
+        self.assertEqual([(n['pitch'], n['fret']) for n in played], [(61, 6), (66, 7)])
+        self.assertEqual([n['pitch'] for n in review], [54])
+        alone, review = assign([events[1]])
+        self.assertFalse(alone)
+        self.assertTrue(review[0]['range_conflict'])
+
+    def test_unconfirmed_position_cannot_block_notes(self):
+        for kwargs in (dict(hand_range=(6, 8, .65)),
+                       dict(hand_range=(6, 8, .95), inferred_range=True,
+                            position=dict(center=7, held=True, bounds=(6, 8), contacts=[]))):
+            played, dropped = assign([dict(note(54), **kwargs)])
+            self.assertFalse(dropped)
+            self.assertNotIn('physical_bounds', played[0])
 
     def test_contact_and_capo(self):
         notes, _ = assign([dict(note(66), contacts=[(2, 7, .9)])], capo=2)
@@ -185,7 +232,7 @@ class FingeringTests(unittest.TestCase):
         for n in notes:
             self.assertEqual(len(n['candidates']), 1)  # Other strings in use.
 
-    def test_vision_soft_prior_preserves_sound_and_open_option(self):
+    def test_physical_range_preserves_sound_and_open_option(self):
         notes, _ = assign([dict(note(64), hand_range=(8, 10, .95))])
         self.assertEqual((notes[0]['string'], notes[0]['fret']), (3, 9))
         self.assertTrue(notes[0]['vision_used'])
@@ -254,7 +301,10 @@ class FingeringTests(unittest.TestCase):
         contact = dict(contacts=[(2, 5, .98)], hand_range=(4, 7.5, .97))
         played, _ = assign([note(83, 0, .5), dict(note(64, 1.5, 2), **contact)])
         self.assertEqual((played[1]['string'], played[1]['fret']), (2, 5))
-        chord, _ = assign([note(83), dict(note(64), **contact)])
+        chord, review = assign([note(83), dict(note(64), **contact)])
+        self.assertEqual([(n['string'], n['fret']) for n in chord], [(2, 5)])
+        self.assertEqual([n['pitch'] for n in review], [83])
+        chord, _ = assign([note(83), dict(note(64), **dict(contact, hand_range=(4, 7.5, .65)))])
         self.assertTrue(chord[0]['placement_conflict'])
         self.assertIn('string 2, fret 5', chord[0]['vision_evidence'])
 

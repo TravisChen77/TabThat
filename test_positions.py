@@ -19,6 +19,31 @@ def frame(t, fret):
 
 
 class PositionTests(unittest.TestCase):
+    def test_persistent_physical_tips_narrow_a_wider_hand_estimate(self):
+        rows = []
+        for i in range(11):
+            row = frame(.5 + (i-5)/30, 6)
+            row['fingers']['ring'] = frame(row['time_s'], 7)['fingers']['ring']
+            row['hand_fret_range'] = dict(low=5, high=8.5, confidence=.9, absolute=True)
+            rows.append(row)
+
+        def place():
+            notes = [dict(pitch=64, start=.5, end=.8, confidence=.9)]
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/'range.jsonl'
+                path.write_text('\n'.join(map(json.dumps, rows)))
+                apply_hints(notes, path, 'abc', 1)
+            return assign(notes)[0][0]
+
+        n = place()
+        self.assertEqual(n['physical_bounds'], (6, 8))
+        self.assertEqual((n['string'], n['fret']), (1, 0))
+        # Seeing the second fingertip in only one frame is insufficient.
+        for i, row in enumerate(rows):
+            if i != 5:
+                row['fingers'].pop('ring')
+        self.assertEqual(place()['physical_bounds'], (5, 8))
+
     def place(self, changes, *, next_attack=.75):
         rows = []
         for i in range(-5, 6):

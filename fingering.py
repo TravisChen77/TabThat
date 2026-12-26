@@ -2,6 +2,7 @@
 from collections import defaultdict, deque
 from functools import lru_cache
 from itertools import combinations
+from math import ceil, floor
 from typing import NamedTuple
 
 from timing import attacks, same_attack
@@ -10,6 +11,7 @@ TUNING = (64, 59, 55, 50, 45, 40)
 # Conservative upper bound for ordinary simultaneous fretted positions.
 MAX_CHORD_SPAN = 7
 MAX_FRET = 19
+MIN_RANGE_CONFIDENCE = .85
 # Natural harmonic touch fret -> semitones above the capoed open string.
 HARMONIC_INTERVALS = {5: 24, 7: 19, 12: 12}
 
@@ -32,6 +34,34 @@ class Previous(NamedTuple):
 def choices(pitch, capo):
     return [(s, pitch - p - capo) for s, p in enumerate(TUNING, 1)
             if capo <= pitch - p <= MAX_FRET]
+
+
+def physical_bounds(note):
+    """Inclusive wire numbers at this attack, independent of the capo."""
+    hand = note.get('hand_range')
+    measured = None
+    if hand and not note.get('inferred_range') and hand[2] >= MIN_RANGE_CONFIDENCE:
+        low, high = ceil(hand[0]), floor(hand[1])
+        if 0 <= low <= high <= MAX_FRET:
+            measured = (low, high)
+    position = note.get('position') or {}
+    tips = position.get('bounds')
+    if tips and not position.get('held'):
+        if measured and measured[0] <= tips[0] <= tips[1] <= measured[1]:
+            return tips
+        if not measured and note.get('contact_details'):
+            return tips
+    return measured
+
+
+def fret_allowed(note, fret, capo):
+    bounds = note.get('physical_bounds')
+    # An open string is stopped by the nut or capo, not the fretting hand.
+    return not bounds or fret == 0 or bounds[0] <= fret + capo <= bounds[1]
+
+
+def allowed_choices(note, capo):
+    return [(s, f) for s, f in choices(note['pitch'], capo) if fret_allowed(note, f, capo)]
 
 
 @lru_cache(maxsize=8192)
@@ -229,6 +259,8 @@ def describe_placement(n):
         n['vision_contact'] = c
     elif n.get('technique_source') == 'audio+video':
         n['vision_evidence'] = 'Gesture supported by video'
+    elif n.get('physical_bounds'):
+        n['vision_evidence'] = 'Fretted choices limited by video'
     elif n.get('vision_used'):
         n['vision_evidence'] = 'Hand range considered'
 
@@ -245,7 +277,7 @@ def relevant_contacts(n, capo, chord):
             raw = [(s, f, .6) for f, s in position.get('contacts', ())]
         details = [dict(string=s, fret=f, fret_score=w, string_score=w if s else 0.)
                    for s, f, w in raw or ()]
-    options = {f: s for s, f in choices(n['pitch'], capo) if f}
+    options = {f: s for s, f in allowed_choices(n, capo) if f}
     selected = {}
     for obs in details:
         f, s = obs['fret'] - capo, obs['string']
@@ -326,9 +358,20 @@ def _assign(events, capo, sustain, audio_reference):
             'position', 'hand_range', 'contacts', 'contact_details', 'contact_status',
             '_index', 'inferred_range'
         )} for n in baseline)
-    # Keep the audio pass's exact events and original durations. A bounded
-    # search can lose feasible paths, so fall back if any event is lost.
-    retained = [dict(events[n['_index']], _audio_end=n['end']) for n in baseline]
+    # Keep the audio pass independent. A constrained attack can free a
+    # string for a pitch excluded by the original voicing.
+    retained, excluded = [], []
+    for original in baseline + dropped:
+        event = dict(events[original['_index']], _audio_end=original['end'])
+        bounds = physical_bounds(event)
+        if bounds:
+            event['physical_bounds'] = bounds
+        if 'reason' in original and not (bounds and original['reason'] == 'string or stretch conflict'):
+            if bounds:
+                original['physical_bounds'] = bounds
+            excluded.append(original)
+            continue
+        retained.append(event)
     resolve_contacts(retained, capo)
     for original, event in zip(baseline, retained):
         if event.get('contact_status'):
@@ -337,9 +380,11 @@ def _assign(events, capo, sustain, audio_reference):
             original['ambiguous_contact'] = True
     if not any(n.get('hand_range') or n.get('contacts') or n.get('position') for n in retained):
         return baseline, dropped
-    guided, missing = _solve(retained, capo, True, sustain)
-    if missing:
+    constrained = any(n.get('physical_bounds') for n in retained)
+    guided, missing = _solve(retained, capo, True, sustain, allow_review=constrained)
+    if missing and not constrained:
         return baseline, dropped
+    dropped = excluded + missing
     compare_placements(guided, baseline)
     for group in attacks(guided):
         # Two simultaneous unisons can share a pitch, not a string. A
@@ -361,7 +406,7 @@ def _assign(events, capo, sustain, audio_reference):
     return guided, dropped
 
 
-def _solve(events, capo, guided, sustain=None):
+def _solve(events, capo, guided, sustain=None, *, allow_review=False):
     # Bounded dynamic programming. Track both release times and active frets
     # so simultaneous fingers are costed together. A speculative second-pass
     # voice can be left for review when it would distort the main voicing.
@@ -369,7 +414,8 @@ def _solve(events, capo, guided, sustain=None):
     states = {((None,) * 6, None): ((0, 0, 0), None)}
     indexed = [dict(n, _index=i) for i, n in enumerate(events)]
     for note in sorted(indexed, key=lambda n: (n['start'], n['pitch'])):
-        options = choices(note['pitch'], capo)
+        options = allowed_choices(note, capo) if guided else choices(note['pitch'], capo)
+        support = max((c['score'] for c in note['contacts']), default=0.) if allow_review else 0.
         t = note['start']
         following = {}
 
@@ -390,8 +436,8 @@ def _solve(events, capo, guided, sustain=None):
                 # A weak extra voice is worth a short shift, never a large stretch.
                 skip = (lost, strength, cost + 10 + 20 * note['confidence'])
             else:
-                skip = (lost + 1, strength + note['confidence'], cost)
-            if not guided:
+                skip = (lost + 1, strength + note['confidence'] + support, cost)
+            if not guided or allow_review:
                 keep((live, prev), skip, None)
             for string, fret in options:
                 slot = string - 1
@@ -458,6 +504,14 @@ def _solve(events, capo, guided, sustain=None):
         else:
             if not choices(note['pitch'], capo):
                 reason = 'out of range'
+            elif guided and note.get('physical_bounds'):
+                lo, hi = note['physical_bounds']
+                why = 'no playable fit within' if allowed_choices(note, capo) else 'outside'
+                reason = f'{why} physical frets {lo}–{hi}'
+                note = dict(note, range_conflict=True)
+            elif allow_review and not note.get('recovered'):
+                reason = 'conflict with range-constrained fingering'
+                note = dict(note, range_conflict=True)
             else:
                 reason = 'uncertain chord tone' if note.get('recovered') else 'string or stretch conflict'
             dropped.append(dict(note, reason=reason))
@@ -495,7 +549,7 @@ def add_alternatives(played, capo):
         choice = (n['string'], n['fret'])
         hint = n.get('hand_range', n.get('vision_range')) if n.get('vision_used') else None
         contacts = n.get('contacts', n.get('vision_contacts', ())) if n.get('vision_used') else ()
-        options = [(s, f) for s, f in choices(n['pitch'], capo)
+        options = [(s, f) for s, f in allowed_choices(n, capo)
                    if s not in busy and all(playable_shape(shape[:s-1] + (f,) + shape[s:])
                                             for shape in shapes)]
         position = n.get('position') if n.get('vision_used') else None

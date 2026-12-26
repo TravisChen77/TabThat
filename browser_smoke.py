@@ -290,6 +290,7 @@ def check_vision_evidence(page, folder):
                     '-c:v', 'libx264', '-c:a', 'aac', str(path)], check=True)
     trace = path.with_suffix('.jsonl')
     frame = dict(mode='manual', source_checksum=file_checksum(path),
+                 hand_fret_range=dict(low=6, high=8, confidence=.95, absolute=True),
                  wires=[dict(number=i, supported=True) for i in range(13)],
                  strings=[dict(number=2, supported=True)],
                  fingers=dict(index=dict(visible=True, fret=7, string=2, contact='possible',
@@ -305,12 +306,17 @@ def check_vision_evidence(page, folder):
     page.wait_for_selector('#watch')
     detail = page.inner_text('#note-detail')
     assert 'Index at S2 fret 5' in detail and 'string score 0.86' in detail, detail
+    assert 'Physical fret limit 6–8' in detail, detail
+    assert 'String 3' not in page.inner_text('#choices')
     assert '1 had string and fret evidence' in page.inner_text('#evidence')
     page.click('#tracking')
     page.evaluate('seekTo(.42)')
     overlay = page.inner_text('#tracking-label')
     assert 'I 7' in overlay and 'Onset contacts (capo 2)  S2 fret 5' in overlay, overlay
+    assert 'Enforced at onset  6–8' in overlay, overlay
     page.click('#cycle')
+    assert page.input_value('#fret') == '0'
+    assert 'String 3' not in page.inner_text('#choices')
     assert 'Index at' not in page.inner_text('#note-detail')
     assert 'S2 fret 5' not in page.inner_text('#tracking-label')
     page.click('#undo')

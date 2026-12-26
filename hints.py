@@ -2,7 +2,7 @@
 import json
 from bisect import bisect_left
 from collections import Counter
-from math import isfinite, log2
+from math import floor, isfinite, log2
 from statistics import median
 from typing import NamedTuple
 
@@ -146,7 +146,21 @@ def tip_position(times, samples, t, period=1/30, *, bounds=(-float('inf'), float
     if not held and not any(moment == times[closest] for moment, _ in stable):
         return
     # Contacts come exclusively from the per-finger onset check below.
-    return dict(center=round(center, 2), held=held, contacts=[])
+    position = dict(center=round(center, 2), held=held, contacts=[])
+    if not held:
+        # Match the physical fret numbers in Show tracking. A single tip
+        # cannot define the reach of a hand, nor can a gap or a passing tip.
+        at_attack = samples[closest][0]
+        persistent = []
+        for finger, estimate in at_attack.items():
+            fret = floor(estimate + .5)
+            count = sum(finger in tips and floor(tips[finger] + .5) == fret
+                        for _, tips in stable)
+            if 1 <= fret <= 19 and count >= 3 and 2 * count > len(near):
+                persistent.append(fret)
+        if len(set(persistent)) >= 2:
+            position['bounds'] = (min(persistent), max(persistent))
+    return position
 
 
 def onset_contacts(times, samples, t, nearest, start, end, gap_limit):
@@ -334,8 +348,7 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
         if position:
             c = position['center']
             hand = n.get('hand_range')
-            if not hand or (n.get('contacts') and not position['held']
-                            and not hand[0]-1 <= c <= hand[1]+1):
+            if not hand:
                 # Visible hovering fingers provide a weak position cue only.
                 weight = .65 if position['held'] else (.95 if n.get('contacts') else .70)
                 n['hand_range'] = (max(0, c-1.65), min(19, c+1.65),

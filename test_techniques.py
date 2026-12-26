@@ -92,6 +92,27 @@ class TechniqueTests(unittest.TestCase):
         self.assertFalse(n['vision_changed'])
         self.assertNotIn('audio_position', n)
 
+    def test_techniques_cannot_move_a_note_outside_the_observed_frets(self):
+        for pitches, expected, bounds in [
+            ((67, 69), [(2, 8), (1, 5)], (5, 8, .95)),
+            ((76,), [(2, 17)], (16, 18, .95))
+        ]:
+            audio = np.zeros(RATE)
+            events = []
+            for i, pitch in enumerate(pitches):
+                t = .25+.3*i
+                if len(pitches) == 1:
+                    tone(audio, t, .6, pitch, partials=(1., .03, .01))
+                else:
+                    tone(audio, t, .3, pitch, .53**i)
+                events.append(dict(start=t, end=.56 if i == 0 and len(pitches) == 2 else .85,
+                                   pitch=pitch, confidence=.9, hand_range=bounds))
+            self.save(audio)
+            notes, _ = assign(events)
+            analyze(self.wav, notes, 0, [])
+            self.assertEqual([(n['string'], n['fret']) for n in notes], expected)
+            self.assertNotIn('technique', notes[-1])
+
     def test_real_decoder_with_articulations_and_picked_controls(self):
         audio = np.zeros(RATE*10)
         tone(audio, .25, .6, 69, bend=2)
