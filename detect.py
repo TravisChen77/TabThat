@@ -1,5 +1,5 @@
 """Run one Basic Pitch inference, then check ambiguous chord tones against audio."""
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +42,48 @@ def strengths(samples, rate, start):
         return float(local.max()/scale)
 
     return peak
+
+
+def sustain_probe(wav):
+    """Measure whether a distinct partial of an older note survives a new attack."""
+    rate, samples = read(wav)
+    width = round(.1 * rate)
+    window = np.hanning(width)
+    size = 8192
+
+    @lru_cache(maxsize=128)
+    def spectrum(start):
+        return abs(np.fft.rfft(samples[start:start+width] * window, size))
+
+    @lru_cache(maxsize=1024)
+    def ringing(previous, current, t):
+        left = round(rate * t) - width
+        right = round(rate * (t + .035))
+        if left < 0 or right + width > len(samples) or previous == current:
+            return None
+        before, after = spectrum(left), spectrum(right)
+        hz = 440 * 2**((previous - 69) / 12)
+        incoming = 440 * 2**((current - 69) / 12)
+        # A 100 ms Hann window cannot separate close fundamentals. Use
+        # a higher partial only when it is distinct from the new note.
+        floor = max(1., before.max() * .12)
+        for k in (1, 2, 3):
+            freq = hz * k
+            if abs(freq - max(1, round(freq / incoming)) * incoming) < 23:
+                continue
+            center = round(freq * size / rate)
+            radius = max(2, round(center * .012))
+            band = slice(center-radius, center+radius+1)
+            initial = before[band].max()
+            if initial < floor:
+                continue
+            peak = after[band]
+            if peak.argmax() in (0, len(peak)-1) and peak.max() > .15 * initial:
+                continue
+            return float(np.clip((peak.max() / initial - .15) / .55, 0, 1))
+        return None
+
+    return ringing
 
 
 def possible_harmonic(note, group, peak):

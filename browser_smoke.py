@@ -9,7 +9,8 @@ from xml.etree import ElementTree
 from imageio_ffmpeg import get_ffmpeg_exe
 from playwright.sync_api import sync_playwright
 
-from synth import generate_chords
+from pipeline import file_checksum
+from synth import generate, generate_chords
 
 
 def check_techniques(page):
@@ -279,6 +280,70 @@ def check_alternatives(page, path):
     assert page.is_disabled('#cycle')
 
 
+def check_vision_evidence(page, folder):
+    """A physical fret 7 contact is fret 5 in the tab with capo 2."""
+    wav = folder / 'contact.wav'
+    path = wav.with_suffix('.mp4')
+    generate(wav, [66])
+    subprocess.run([get_ffmpeg_exe(), '-loglevel', 'error', '-i', str(wav),
+                    '-f', 'lavfi', '-i', 'color=size=320x180:rate=30:duration=1.1',
+                    '-c:v', 'libx264', '-c:a', 'aac', str(path)], check=True)
+    trace = path.with_suffix('.jsonl')
+    frame = dict(mode='manual', source_checksum=file_checksum(path),
+                 wires=[dict(number=i, supported=True) for i in range(13)],
+                 strings=[dict(number=2, supported=True)],
+                 fingers=dict(index=dict(visible=True, fret=7, string=2, contact='possible',
+                                         confidence=.86, fret_confidence=.89,
+                                         uv=[.63, .755], fret_position=6.55)))
+    trace.write_text('\n'.join(json.dumps(dict(frame, time_s=i/30)) for i in range(33)))
+    page.click('#new')
+    page.set_input_files('#file', path)
+    page.fill('#capo', '2')
+    page.select_option('#guidance', 'attach')
+    page.set_input_files('#vision', trace)
+    page.click('#transcribe')
+    page.wait_for_selector('#watch')
+    detail = page.inner_text('#note-detail')
+    assert 'Index at S2 fret 5' in detail and 'string score 0.86' in detail, detail
+    assert '1 had string and fret evidence' in page.inner_text('#evidence')
+    page.click('#tracking')
+    page.evaluate('seekTo(.42)')
+    overlay = page.inner_text('#tracking-label')
+    assert 'I 7' in overlay and 'Onset contacts (capo 2)  S2 fret 5' in overlay, overlay
+    page.click('#cycle')
+    assert 'Index at' not in page.inner_text('#note-detail')
+    assert 'S2 fret 5' not in page.inner_text('#tracking-label')
+    page.click('#undo')
+    assert 'Index at S2 fret 5' in page.inner_text('#note-detail')
+
+
+def check_ambiguous_chord(page, folder):
+    """One visible finger at fret 5 could belong to either note at 8.3 s."""
+    path = folder / 'ambiguous.wav'
+    generate_chords(path)
+    trace = path.with_suffix('.jsonl')
+    frame = dict(mode='manual', source_checksum=file_checksum(path),
+                 wires=[dict(number=i, supported=True) for i in range(13)],
+                 fingers=dict(index=dict(visible=True, fret=5, string=None, contact='possible',
+                                         confidence=.65, fret_confidence=.88,
+                                         uv=[.46, .55], fret_position=4.55)))
+    trace.write_text('\n'.join(json.dumps(dict(frame, time_s=8+i/30)) for i in range(18)))
+    page.click('#new')
+    page.set_input_files('#file', path)
+    page.select_option('#guidance', 'attach')
+    page.set_input_files('#vision', trace)
+    page.click('#transcribe')
+    page.wait_for_selector('#results')
+    summary = page.inner_text('#evidence')
+    assert 'Unclear finger assignment on 2 chord notes' in summary, summary
+    assert '0 had string and fret evidence, 0 had fret evidence only' in summary, summary
+    chord = page.locator('.note.low[title*=" at 8."]')
+    assert chord.count() == 2
+    for i in range(2):
+        chord.nth(i).click()
+        assert 'Fret alone cannot identify this chord tone' in page.inner_text('#note-detail')
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument('--port', type=int, default=8000)
@@ -297,6 +362,8 @@ def main():
         page.goto(f'http://127.0.0.1:{port}/')
         check_editor(page, path)
         check_drafts(page)
+        check_vision_evidence(page, Path(tmp))
+        check_ambiguous_chord(page, Path(tmp))
         check_alternatives(page, Path(tmp) / 'chords.wav')
         browser.close()
         assert not errors, errors

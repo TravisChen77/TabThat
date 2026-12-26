@@ -92,7 +92,47 @@ function alternatives(note) {
 function time(value) { return Number(value.toFixed(4)) }
 function needsReview(note) {
   return (note.confidence != null && note.confidence < .5) ||
-    note.placement_conflict || note.damped || note.audio_end > note.end
+    note.placement_conflict || note.placement_alternative || note.ambiguous_contact || note.technique_suggestion ||
+    note.damped || note.audio_end > note.end
+}
+
+function tabPosition(p) {
+  return (p.string ? 'S' + p.string + ' ' : '') + 'fret ' + p.fret
+}
+
+function placementDetail(note) {
+  const c = note.vision_contact
+  const other = note.placement_alternative
+  const detail = []
+  if (note.vision_used || note.audio_position || note.contact_status) {
+    detail.push('Tab ' + tabPosition(note))
+  }
+  if (note.audio_position) detail.push('Audio alone chose ' + tabPosition(note.audio_position))
+  if (c) {
+    const who = c.finger ? c.finger[0].toUpperCase()+c.finger.slice(1) : 'Finger'
+    const scores = 'fret score '+c.fret_score.toFixed(2) +
+      (c.string ? ', string score '+c.string_score.toFixed(2) : ', string inferred from pitch')
+    detail.push(who+' at '+tabPosition(c)+' ('+scores+')')
+    if (c.reasons?.length) detail.push(c.reasons.join(', '))
+    if (note.placement_conflict) {
+      const busy = notes.some(n => n !== note && n.string === c.string &&
+        n.start < note.end && n.end > note.start)
+      detail.push(note.technique_source === 'audio+video' ? 'Gesture changed the placement' :
+        busy ? 'Contact conflicts with a ringing string' : 'Contact conflicts with the chosen fingering')
+    }
+  } else {
+    if (note.vision_used) detail.push(note.vision_evidence)
+    if (note.contact_status) detail.push(note.contact_status)
+    if (note.audio_position && !note.vision_used) detail.push('Changed with neighboring notes')
+  }
+  if (other && alternatives(note).some(p => p.string === other.string && p.fret === other.fret)) {
+    detail.push('Close alternative · '+tabPosition(other))
+  }
+  if (note.technique_suggestion) {
+    detail.push('Possible '+techniqueNames[note.technique_suggestion].toLowerCase()+
+      ' · Kept the observed fret')
+  }
+  return detail
 }
 
 function resetVerification() {
@@ -168,13 +208,11 @@ function select(note, listen = false) {
   }
   if (!current) return
   fields(current)
-  const score = note.confidence == null ? 'Manual' : 'Model score ' + note.confidence.toFixed(2)
+  const score = note.confidence == null ? 'Manual' : 'Audio score ' + note.confidence.toFixed(2)
   $('selection').textContent = noteName(note.pitch) +
     ' · Selected ' + (index+1) + ' of ' + notes.length
   $('note-detail').textContent = [score,
-    note.vision_changed ? 'Vision changed placement from string ' + note.audio_position.string +
-      ', fret ' + note.audio_position.fret : '',
-    note.vision_used ? note.vision_evidence : '',
+    ...placementDetail(note),
     note.audio_end > note.end ? 'Vision shortened sustain by ' +
       Math.round((note.audio_end - note.end) * 1000) + ' ms' : '',
     note.detected_end > note.end ? (note.damped ? 'Finger released' : 'String reused') +
@@ -217,6 +255,7 @@ function render(note) {
   if (sheetView) drawSheet()
   $('undo').disabled = !undo.length
   select(note)
+  showTracking(audio.currentTime)
   if (!notes.length) status('feedback', 'Seek in the recording and use + At playhead to add a note.')
 }
 
@@ -368,8 +407,10 @@ $('edit').onsubmit = event => {
   }
   const samePitch = current && current.pitch === draft.pitch
   draft.confidence = samePitch ? current.confidence : null
-  if (samePitch && current.start === draft.start && current.string === draft.string) {
+  if (samePitch && current.start === draft.start && current.string === draft.string &&
+      current.fret === draft.fret && current.technique === draft.technique) {
     for (const key of ['position','vision_used','vision_evidence','vision_changed','audio_position',
+                       'vision_contact','contact_status','ambiguous_contact','placement_alternative','technique_suggestion',
                        'placement_conflict','short_attack','recovered']) {
       if (key in current) draft[key] = current[key]
     }

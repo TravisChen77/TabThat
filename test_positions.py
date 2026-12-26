@@ -19,6 +19,72 @@ def frame(t, fret):
 
 
 class PositionTests(unittest.TestCase):
+    def place(self, changes, *, next_attack=.75):
+        rows = []
+        for i in range(-5, 6):
+            row = frame(.5+i/30, 5)
+            row['fingers'].pop('ring')
+            row['fingers']['index'].update(contact='possible', confidence=.89)
+            row['strings'] = [dict(number=j, supported=True) for j in range(6, 0, -1)]
+            row['hand_fret_range'] = dict(low=4, high=7.5, confidence=.9, absolute=True)
+            changes(i, row, row['fingers']['index'])
+            rows.append(row)
+        notes = [dict(start=t, end=end, pitch=pitch, confidence=.9) for t, end, pitch in
+                 [(.25, .5, 40), (.5, next_attack, 64), (next_attack, 1., 40)]]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/'contacts.jsonl'
+            path.write_text('\n'.join(map(json.dumps, rows)))
+            apply_hints(notes, path, 'abc', 1)
+        return assign(notes)[0][1]
+
+    def test_one_obscured_wire_or_late_landing_does_not_erase_the_fret(self):
+        def obscure(i, row, finger):
+            row['wires'][4]['supported'] = False
+
+        def landing(i, row, finger):
+            if i <= 0:
+                finger.update(contact='unknown', fret=None, string=None, confidence=0.)
+
+        for change in (obscure, landing):
+            n = self.place(change)
+            self.assertEqual((n['string'], n['fret']), (2, 5))
+            self.assertTrue(n['vision_contact']['reasons'])
+            self.assertLess(n['vision_contact']['score'], .89)
+        self.assertNotIn('vision_contact', self.place(landing, next_attack=.6))
+
+    def test_never_use_contacts_across_loss_or_from_another_finger(self):
+        def lost(i, row, finger):
+            row['tracking_lost'] = i == 0
+
+        def swap(i, row, finger):
+            if i:
+                row['fingers']['middle'] = row['fingers'].pop('index')
+
+        for change in (lost, swap):
+            self.assertNotIn('vision_contact', self.place(change))
+
+    def test_extra_hovering_finger_cannot_promote_two_of_five_frames(self):
+        for extra in (False, True):
+            def change(i, row, finger):
+                if i not in (0, 1):
+                    finger.update(contact='unknown', confidence=0., fret=None, string=None)
+                if extra:
+                    row['fingers']['middle'] = dict(visible=True, contact='unknown',
+                                                    confidence=0., uv=[.315, .5])
+            n = self.place(change)
+            self.assertNotIn('vision_contact', n)
+            self.assertEqual((n['string'], n['fret']), (1, 0))
+
+    def test_reliable_fret_with_unknown_or_jittering_string(self):
+        for value in (None, 1, 'jitter'):
+            def change(i, row, finger):
+                finger.update(fret_confidence=.89, confidence=.664,
+                              string=(1 if i % 2 else 2) if value == 'jitter' else value)
+            n = self.place(change)
+            self.assertEqual((n['string'], n['fret']), (2, 5))
+            self.assertLess(n['vision_contact']['string_score'], .664)
+            self.assertNotIn('placement_conflict', n)
+
     def test_shift_with_missing_palm_and_same_pitch(self):
         times = [.3, .7, 1.1]
         notes = [dict(start=t, end=t+.2, pitch=69, confidence=.8) for t in times]

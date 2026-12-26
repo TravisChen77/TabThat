@@ -161,7 +161,8 @@ $('upload').onsubmit = async e => {
     const response = await check(await fetch('/transcribe',{method:'POST',body:form}))
     const {audio_url, ...data} = await response.json()
     clip = data
-    $('tracking').hidden = blank || !clip.tip_trace?.length
+    $('tracking').hidden = blank || !/\.(mov|mp4)$/i.test(source.name) ||
+      !(clip.tip_trace?.length || clip.notes.some(n => n.vision_contact))
     $('tracking').setAttribute('aria-pressed', 'false')
     $('tracking-label').hidden = true
     notes = blank ? [] : data.notes.map(n=>({...n}))
@@ -173,7 +174,7 @@ $('upload').onsubmit = async e => {
     $('export-id').value = clip.sample_id || ''
     $('fret').max = 19-clip.capo
     $('title').textContent = readableTitle(clip.source_filename)
-    $('evidence').textContent = blank ? 'Manual session' : clip.vision_summary
+    $('evidence').textContent = blank ? 'Manual session' : (clip.vision_counts ? 'Original prediction · ' : '') + clip.vision_summary
     $('json').parentElement.hidden = blank
     $('json').textContent = JSON.stringify(clip,null,2)
     openEditor()

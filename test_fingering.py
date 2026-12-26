@@ -1,5 +1,5 @@
 import unittest
-from fingering import assign
+from fingering import assign, TUNING
 
 
 def note(pitch, start=0, end=1):
@@ -7,6 +7,45 @@ def note(pitch, start=0, end=1):
 
 
 class FingeringTests(unittest.TestCase):
+    def test_visual_run_survives_small_duration_and_score_changes(self):
+        for tail, weight in ((.150, .798), (.300, .798), (.301, .798), (.301, .801)):
+            for string, base in enumerate(TUNING, 1):
+                for a in range(4, 8):
+                    for b in range(4, 8):
+                        if a == b:
+                            continue
+                        events = [dict(note(base+a, 0, .25+tail), contacts=[(string, a, .89)]),
+                                  dict(note(base+b, .25), contacts=[(string, b, weight)])]
+                        for n in events:
+                            n['hand_range'] = (4, 7.5, .84 if tail == .150 else .90)
+                        played, dropped = assign(events)
+                        self.assertFalse(dropped)
+                        self.assertEqual([(n['string'], n['fret']) for n in played],
+                                         [(string, a), (string, b)])
+                        self.assertEqual(played[0]['end'], .25)
+
+    def test_independent_ringing_voice_survives_conflicting_contacts(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from scipy.io.wavfile import write
+        import numpy as np
+        from detect import sustain_probe
+
+        events = [dict(note(60, 0, .60), contacts=[(3, 5, .89)]),
+                  dict(note(62, .25, .85), contacts=[(3, 7, .89)])]
+        with TemporaryDirectory() as folder:
+            wav = Path(folder) / 'notes.wav'
+            t = np.arange(22050) / 22050
+            for end in (.25, .60):
+                samples = (np.sin(2*np.pi*261.63*t) * (t < end)
+                           + np.sin(2*np.pi*293.66*t) * (t >= .25))
+                write(wav, 22050, (samples * 15000).astype('int16'))
+                probe = sustain_probe(wav)
+                self.assertAlmostEqual(probe(60, 62, .25), float(end == .60), delta=.05)
+                played, _ = assign(events, sustain=probe)
+                self.assertEqual(played[0]['end'], end)
+                self.assertEqual(played[0]['string'] == played[1]['string'], end == .25)
+
     def test_open(self):
         notes, _ = assign([note(64)])
         self.assertEqual((notes[0]['string'], notes[0]['fret']), (1, 0))
@@ -68,6 +107,46 @@ class FingeringTests(unittest.TestCase):
         played, _ = assign([dict(note(64), contacts=[(2, 6, .9)])])
         self.assertFalse(played[0]['vision_used'])
 
+    def test_do_not_borrow_a_neighboring_strings_contact_from_another_chord_tone(self):
+        chord = [dict(note(p), contacts=[(1, 5, .89)]) for p in (64, 69)]
+        played, _ = assign(chord)
+        self.assertNotIn('vision_contact', played[0])
+        self.assertEqual(played[1]['vision_contact']['string'], 1)
+
+    def test_fret_only_evidence_cannot_assign_one_finger_to_an_entire_chord(self):
+        pitches = (55, 60, 64, 69)
+        events = [dict(note(p), contacts=[(None, 5, .89)]) for p in pitches]
+        played, dropped = assign(events)
+        self.assertFalse(dropped)
+        self.assertTrue(all('vision_contact' not in n for n in played))
+        self.assertTrue(all('chord tone' in n['contact_status'] for n in played))
+        self.assertTrue(all(n['ambiguous_contact'] for n in played))
+        # An independent measurement can resolve the remaining candidate.
+        pair = [dict(note(p), contacts=[(3, 5, .89), (None, 5, .86)]) for p in (60, 64)]
+        played, _ = assign(pair)
+        self.assertEqual([(n['string'], n['fret']) for n in played], [(3, 5), (2, 5)])
+        self.assertEqual([n['vision_contact']['string'] for n in played], [3, None])
+
+    def test_held_contact_cannot_be_reused_on_a_neighboring_string_until_release(self):
+        for end in (.2, .8):
+            events = [dict(note(60, 0, end), contacts=[(3, 5, .89)]),
+                      dict(note(64, .2), contacts=[(3, 5, .89)])]
+            played, _ = assign(events)
+            self.assertEqual(played[0]['vision_contact']['string'], 3)
+            if end == .2:
+                self.assertIsNone(played[1]['vision_contact']['string'])
+            else:
+                self.assertNotIn('vision_contact', played[1])
+                self.assertIn('ringing note', played[1]['contact_status'])
+
+    def test_one_unison_contact_is_counted_only_on_the_matching_voice(self):
+        played, dropped = assign([dict(note(64), contacts=[(2, 5, .89)]) for _ in range(2)])
+        self.assertFalse(dropped)
+        self.assertEqual([n['string'] for n in played if n.get('vision_contact')], [2])
+        self.assertFalse(any(n.get('placement_conflict') for n in played))
+        self.assertEqual(sum(n['vision_used'] for n in played), 1)
+
+
     def test_low(self):
         notes, dropped = assign([note(39)])
         self.assertFalse(notes)
@@ -111,6 +190,16 @@ class FingeringTests(unittest.TestCase):
         self.assertEqual((notes[0]['string'], notes[0]['fret']), (3, 9))
         self.assertTrue(notes[0]['vision_used'])
         self.assertIn({'string': 1, 'fret': 0}, notes[0]['candidates'])
+        self.assertEqual(notes[0]['placement_alternative'], {'string': 1, 'fret': 0})
+        self.assertNotIn('vision_contact', notes[0])
+
+    def test_uncertain_string_alone_cannot_end_an_independent_voice(self):
+        events = [dict(note(60), contacts=[(None, 5, .9)]),
+                  dict(note(62, .25), contacts=[(None, 7, .9)])]
+        played, _ = assign(events)
+        self.assertEqual(played[0]['end'], 1)
+        self.assertNotEqual(played[0]['string'], played[1]['string'])
+        self.assertTrue(any(n.get('placement_conflict') for n in played))
 
     def test_long_sustain_survives_when_another_string_is_available(self):
         for p, q in [(46, 45), (52, 54), (64, 65), (60, 62)]:

@@ -358,12 +358,18 @@ class Fingers:
             phase = (x - xs[i - 1]) / (xs[i] - xs[i - 1])
             j = int(abs(rows - y).argmin())
             distance = abs(rows[j] - y)
+            # Retain measured geometry even while the tip is still settling.
+            if first is not None:
+                pred["fret_position"] = round(float(first + i - 1 + phase), 4)
+            if top and rows[0] <= y <= rows[-1]:
+                row = float(np.interp(y, rows, np.arange(6)))
+                pred["string_position"] = round(1 + row if top == 1 else 6 - row, 4)
             speed = np.linalg.norm(previous_uv[tip] - [x, y]) / dt / H
             if name == "index":
                 index_speed = speed
             orientation = abs(y - joint[1]) / (1 + np.linalg.norm(joint - [x, y]))
             if (
-                not 0.1 < phase < 0.93
+                not 0.05 < phase < 0.98
                 or speed > CONTACT_SPEED_LIMIT
                 or distance > 9
                 or orientation < 0.18
@@ -375,9 +381,13 @@ class Fingers:
                 pred["fret"] = first + i
             if top and found[j] and sum(found) >= 4 and distance < 6:
                 pred["string"] = j + 1 if top == 1 else 6 - j
-            reliability = (
-                0.45 + 0.2 * orientation + 0.15 * matched[i] + 0.1 * found[j]
-            ) / (1 + 0.4 * speed)
+            # Distance across the neck affects string identity independently
+            # of the tip's location between two wires.
+            reliability = (0.7 + 0.2 * orientation) / (1 + 0.4 * speed)
+            if not 0.1 < phase < 0.93:
+                pred["near_wire"] = True
+                reliability *= .85
+            pred["fret_confidence"] = round(float(reliability), 3)
             pred["confidence"] = round(float(reliability * (1 - distance / 24)), 3)
         hand_fret_range = None
         if board is not None and points is not None:

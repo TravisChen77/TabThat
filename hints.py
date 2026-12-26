@@ -1,10 +1,12 @@
 """Use Jordan's optional calibrated JSONL without importing computer vision."""
 import json
 from bisect import bisect_left
+from collections import Counter
 from math import isfinite, log2
 from statistics import median
+from typing import NamedTuple
 
-from timing import same_attack
+from timing import attacks, same_attack
 
 # Independent of musical strumming speed. A long hole must not count as
 # continuous support even if the reported frame rate is very low.
@@ -42,22 +44,44 @@ class MissingChecksum(ValueError):
     """Unidentified tracking must never affect placement or technique."""
 
 
-def _contacts(frame):
+class Contact(NamedTuple):
+    fret: int
+    string: int | None
+    fret_score: float
+    string_score: float
+    reason: str
+
+
+def _contacts(frame, tips):
     if frame.get('mode') != 'manual' or frame.get('tracking_lost'):
         return {}
-    supported = {w['number'] for w in frame.get('wires', []) if w.get('supported')}
+    supported = {w['number'] for w in frame.get('wires', [])
+                 if w.get('supported') and type(w.get('number')) is int}
+    if len(supported) < 2:
+        return {}
     strings = {s.get('number') for s in frame.get('strings', []) if s.get('supported')}
     result = {}
     for finger, pred in frame.get('fingers', {}).items():
         f, s, w = pred.get('fret'), pred.get('string'), pred.get('confidence')
-        if (pred.get('contact') != 'possible' or not pred.get('visible')
+        # Older tip traces omitted the contact field. Require an independently
+        # consistent coordinate in that case. Explicit unknown always wins.
+        legacy = 'contact' not in pred and finger in tips
+        fw = pred.get('fret_confidence', w)
+        if (not (legacy or pred.get('contact') == 'possible') or pred.get('visible') is not True
                 or type(f) is not int or not 1 <= f <= 19
-                or not {f-1, f} <= supported
-                or type(w) not in (float, int) or not .6 <= w <= 1):
+                or (legacy and abs(tips[finger] - f) >= .8)
+                or not {f-1, f} & supported
+                or type(w) not in (float, int) or not 0 <= w <= 1
+                or type(fw) not in (float, int) or not .6 <= fw <= 1):
             continue
-        if type(s) is not int or s not in strings or not 1 <= s <= 6:
+        if (type(s) is not int or not 1 <= s <= 6 or w < .6
+                or (s not in strings and not (legacy and 'strings' not in frame))):
             s = None
-        result[finger, s, f] = w
+        reason = 'near fret wire' if pred.get('near_wire') else ''
+        if not {f-1, f} <= supported:
+            reason = 'one bordering wire visible'
+            fw, w = fw * .82, w * .82
+        result[finger] = Contact(f, s, fw, min(w, fw) if s else 0., reason)
     return result
 
 
@@ -73,7 +97,7 @@ def fingertip_frame(frame):
     first, last = wires[0].get('number'), wires[-1].get('number')
     if not (type(first) is int and type(last) is int and 0 <= first < last <= 36):
         return None
-    tips, contacts = {}, []
+    tips = {}
     for name in ('index', 'middle', 'ring', 'pinky'):
         finger = fingers.get(name)
         if not isinstance(finger, dict) or finger.get('visible') is not True:
@@ -83,21 +107,13 @@ def fingertip_frame(frame):
                 all(type(x) in (int, float) and 0 <= x <= 1 for x in uv)):
             continue
         fret = first - 12*log2(1-uv[0]*(1-2**((first-last)/12)))
+        measured = finger.get('fret_position')
+        if type(measured) in (float, int) and first <= measured <= last:
+            fret = measured
         if not min(supported)-1 <= fret <= min(19, max(supported)+1):
             continue
         tips[name] = round(fret+.45, 2)
-        f, string = finger.get('fret'), finger.get('string')
-        confidence = finger.get('confidence')
-        if (finger.get('contact', 'possible') == 'possible' and type(f) is int
-                and 1 <= f <= 19 and f-1 in supported and f in supported
-                and abs(f-tips[name]) < .8 and type(confidence) in (int, float)
-                and .6 <= confidence <= 1):
-            if type(string) is not int or not 1 <= string <= 6 or (
-                    'strings' in frame and not any(r.get('number') == string and r.get('supported')
-                                                   for r in frame['strings'])):
-                string = None
-            contacts.append((name, f, string))
-    return (tips, contacts) if tips else None
+    return tips
 
 
 def nearest_frame(times, t):
@@ -106,19 +122,19 @@ def nearest_frame(times, t):
                key=lambda i: abs(times[i]-t), default=None)
 
 
-def tip_position(times, samples, t, period=1/30):
+def tip_position(times, samples, t, period=1/30, *, bounds=(-float('inf'), float('inf'))):
     """Require a stable cluster. Bridge a brief loss only between agreeing sides."""
-    rows = [(times[i], *samples[i]) for i in range(bisect_left(times, t-.16),
-            bisect_left(times, t+.18)) if samples[i]]
+    rows = [(times[i], samples[i][0]) for i in range(bisect_left(times, max(bounds[0], t-.16)),
+            bisect_left(times, min(bounds[1], t+.18))) if samples[i] and samples[i][0]]
     near = [r for r in rows if t-max(.06, 1.1*period) <= r[0] <= t+max(.105, 1.5*period)]
     closest = nearest_frame(times, t)
-    held = (len(near) < 3 or closest is None or not samples[closest]
+    held = (len(near) < 3 or closest is None or not samples[closest] or not samples[closest][0]
             or abs(times[closest]-t) > MAX_NEAREST)
     if held:
         if sum(r[0] < t for r in rows) < 2 or sum(r[0] > t for r in rows) < 2:
             return
         near = rows
-    centers = [median(tips.values()) for _, tips, _ in near if len(tips) >= 2]
+    centers = [median(tips.values()) for _, tips in near if len(tips) >= 2]
     if len(centers) < 3:
         return
     center = median(centers)
@@ -127,22 +143,90 @@ def tip_position(times, samples, t, period=1/30):
     stable = [row for row in near if abs(median(row[1].values())-center) <= 1]
     if len(stable) < 3 or len(stable)*2 <= len(near):
         return
-    # The same finger must be visible at the attack and an adjacent frame.
-    contacts = []
-    if not held and any(row[0] == times[closest] for row in stable):
-        neighbors = {times[i] for i in (closest-1, closest+1)
-                     if 0 <= i < len(times) and abs(times[i]-times[closest]) <= min(MAX_FRAME_GAP, 2.1*period)}
-        adjacent = {c for moment, _, cs in stable if moment in neighbors for c in cs}
-        contacts = [c for c in samples[closest][1] if c in adjacent]
-    confirmed = sorted({(f, s) for _, f, s in contacts},
-                       key=lambda c: (c[0], c[1] or 0))
-    return dict(center=round(center, 2), held=held, contacts=confirmed)
+    if not held and not any(moment == times[closest] for moment, _ in stable):
+        return
+    # Contacts come exclusively from the per-finger onset check below.
+    return dict(center=round(center, 2), held=held, contacts=[])
+
+
+def onset_contacts(times, samples, t, nearest, start, end, gap_limit):
+    """Require repeated evidence for the same finger and fret, voting on string separately."""
+    if not start <= nearest < end or not samples[nearest]:
+        return []
+    tips, at_attack = samples[nearest]
+    confirmed = []
+    for finger in at_attack.keys() | tips.keys():
+        center = at_attack.get(finger)
+        # A moving tip may still be visible at the right fret before it
+        # settles. Only the immediately following frame may start this run.
+        if center is None:
+            after = nearest + 1
+            if (after >= end or not samples[after] or times[after] - t > MAX_NEAREST
+                    or times[after] - times[nearest] > gap_limit):
+                continue
+            landing = samples[after][1].get(finger)
+            if not landing or abs(tips[finger] - landing.fret) > .5:
+                continue
+            fret = landing.fret
+        else:
+            fret = center.fret
+        run = [center] if center else []
+        for step, stop in ((-1, start-1), (1, end)):
+            for i in range(nearest+step, stop, step):
+                if not samples[i] or abs(times[i]-times[i-step]) > gap_limit:
+                    break
+                observation = samples[i][1].get(finger)
+                if not observation or observation.fret != fret:
+                    break
+                run.append(observation)
+        available = end - start - int(center is None)
+        if len(run) < 2 or 2 * len(run) < available:
+            continue
+        reasons = sorted({c.reason for c in run if c.reason})
+        cap = 1.
+        if len(run) == 2:
+            cap = .65
+            reasons.append('two frames')
+        if not center:
+            cap = min(cap, .70)
+            reasons.append('settled after attack')
+        if len(run) < 3 and all(c.reason for c in run):
+            continue
+        fw = min(cap, median(c.fret_score for c in run))
+        votes = Counter(c.string for c in run if c.string)
+        string = None
+        sw = 0.
+        if votes:
+            s, count = votes.most_common(1)[0]
+            if count * 2 > len(run) and (not center or center.string in (None, s)):
+                string = s
+                sw = min(fw, median(c.string_score for c in run if c.string == s))
+                if count < len(run):
+                    sw = min(sw, .65)
+        if not string:
+            reasons.append('string uncertain')
+        confirmed.append(dict(finger=finger, fret=fret, string=string, frames=len(run),
+                              fret_score=round(fw, 4), string_score=round(sw, 4),
+                              reasons=reasons))
+    return sorted(confirmed, key=lambda c: c['finger'])
+
+
+def attack_windows(notes):
+    """Adjacent strums split the available frames halfway between their attacks."""
+    groups = attacks(notes)
+    lower = -float('inf')
+    for i, group in enumerate(groups):
+        upper = ((group[-1]['start'] + groups[i+1][0]['start']) / 2
+                 if i+1 < len(groups) else float('inf'))
+        for n in group:
+            yield n, (lower, upper)
+        lower = upper
 
 
 def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None, trace=None):
     if path is None:
         return 'Audio only. No vision file supplied.'
-    times, ranges, contacts = [], [], []
+    times, ranges = [], []
     frames, samples = [], []
     identified = False
     try:
@@ -159,8 +243,9 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
                 times.append(t)
                 hand = _range(frame, allow_marginal=True)
                 ranges.append(hand)
-                contacts.append(_contacts(frame))
-                samples.append(fingertip_frame(frame))
+                tips = fingertip_frame(frame) or {}
+                contacts = _contacts(frame, tips)
+                samples.append((tips, contacts) if tips or contacts else None)
                 if observations is not None and hand and hand[2] >= .55:
                     # Gestures, position overlays and audio share a container clock.
                     frames.append({k: frame[k] for k in (
@@ -177,16 +262,17 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
             frame['frame_period'] = period
         observations.extend(frames)
     if trace is not None:
-        trace.extend([round(t, 4), sample[0]] for t, sample in zip(times, samples) if sample)
+        trace.extend([round(t, 4), sample[0]] for t, sample in zip(times, samples)
+                     if sample and sample[0])
     # Allow one dropped frame, with a small margin for timestamp jitter.
     gap_limit = min(MAX_FRAME_GAP, period * 2.1)
     # Always allow a neighboring frame on either side at low frame rates.
     before, after = max(.075, period * 1.05), max(.090, period * 1.05)
     count = distant = unsupported = unstable = 0
     previous = None
-    for n in sorted(notes, key=lambda x: x['start']):
+    for n, bounds in attack_windows(notes):
         t = n['start']
-        position = tip_position(times, samples, t, period)
+        position = tip_position(times, samples, t, period, bounds=bounds)
         if position:
             c = position['center']
             n['position'] = position
@@ -200,12 +286,11 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
         if nearest is None or abs(times[nearest] - t) > MAX_NEAREST:
             distant += int(not position)
             continue
-        if not ranges[nearest] and not contacts[nearest]:
+        if not ranges[nearest] and not samples[nearest]:
             unsupported += int(not position)
             continue
         start, end = bisect_left(times, t-before), bisect_left(times, t+after)
-        # Range and fingertip evidence can fail independently. Each must
-        # have uninterrupted support at the onset, including the nearest frame.
+        # The palm range and fingertip contacts can fail independently.
         def run(supported):
             if not supported(nearest):
                 return []
@@ -227,15 +312,17 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
         if use_range:
             low, high, weight = map(median, zip(*valid))
             n['hand_range'] = (low, high, min(weight, .65) if len(valid) == 2 else weight)
-        stable = []
-        for key in contacts[nearest]:
-            weights = [contacts[i][key] for i in run(lambda i: key in contacts[i])]
-            if weights:
-                _, string, fret = key
-                weight = median(weights)
-                stable.append((string, fret, min(weight, .65) if len(weights) == 2 else weight))
+        stable = onset_contacts(times, samples, t, nearest, max(start, bisect_left(times, bounds[0])),
+                                min(end, bisect_left(times, bounds[1])), gap_limit)
+        n['contact_details'] = stable
+        if samples[nearest] and not stable:
+            n['contact_status'] = ('Contact lacked repeated support' if samples[nearest][1]
+                                   else 'Visible fingertip without a stable contact')
         if stable:
-            n['contacts'] = stable
+            n['contacts'] = [(c['string'], c['fret'], c['string_score'] or c['fret_score'])
+                             for c in stable]
+            if position and not position['held']:
+                position['contacts'] = [(c['fret'], c['string']) for c in stable]
         if not position:
             if stable or use_range:
                 count += 1
@@ -247,10 +334,14 @@ def apply_hints(notes, path, checksum, duration, offset=0., *, observations=None
         if position:
             c = position['center']
             hand = n.get('hand_range')
-            if not hand or (not position['held'] and not hand[0]-1 <= c <= hand[1]+1):
+            if not hand or (n.get('contacts') and not position['held']
+                            and not hand[0]-1 <= c <= hand[1]+1):
+                # Visible hovering fingers provide a weak position cue only.
+                weight = .65 if position['held'] else (.95 if n.get('contacts') else .70)
                 n['hand_range'] = (max(0, c-1.65), min(19, c+1.65),
-                                   .65 if position['held'] else .95)
-    summary = f'Vision supplied hints for {count} of {len(notes)} candidate notes.'
+                                   weight)
+                n['inferred_range'] = True
+    summary = f'Vision found evidence near {count} of {len(notes)} candidate notes.'
     if count < len(notes):
         summary += (f' {distant} lacked a nearby frame, {unsupported} lacked visible support, '
                     f'{unstable} lacked consistent frames.')

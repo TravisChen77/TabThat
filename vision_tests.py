@@ -73,6 +73,20 @@ class GeometryTests(unittest.TestCase):
         self.assertLessEqual(region['low'], 5)
         self.assertGreaterEqual(region['high'], 5)
 
+    def test_fret_evidence_survives_uncertain_string_and_near_wire_landing(self):
+        xs = vision.grid(6)
+        x = xs[1] + .94 * (xs[2]-xs[1])
+        edge, _ = self.estimate([True]*7, x=x)
+        self.assertTrue(edge['near_wire'])
+        self.assertEqual(edge['fret'], 5)
+        self.assertAlmostEqual(edge['fret_position'], 4.94, places=3)
+        self.assertLess(edge['fret_confidence'], .89)
+        centered, _ = self.estimate([True]*7, y=50)
+        offset, _ = self.estimate([True]*7, y=56.1)
+        self.assertIsNone(offset['string'])
+        self.assertEqual(offset['fret_confidence'], centered['fret_confidence'])
+        self.assertLess(offset['confidence'], centered['confidence'])
+
     def test_outside_image_rejected_and_missing_hand_not_carried(self):
         finger, _ = self.estimate([True]*7, tip_x=-2)
         self.assertFalse(finger['visible'])

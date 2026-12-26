@@ -155,16 +155,19 @@ $('tracking').onclick = () => {
 function showTracking(t) {
   const label = $('tracking-label')
   if (label.hidden) return
-  const frame = clip.tip_trace.findLast(([time]) => time <= t)
+  const frame = clip.tip_trace?.findLast(([time]) => time <= t)
   const tips = frame && t - frame[0] <= (clip.tip_display_s ?? .06)
     ? Object.entries(frame[1]).map(([finger,fret]) => finger[0].toUpperCase()+' '+Math.round(fret))
     : []
   const active = notes.filter(n => n.start <= t && t < n.end)
-  const tabFrets = active.map(n => 'S'+n.string+' fret '+n.fret)
+  const contacts = active.filter(n => n.vision_contact).map(n => tabPosition(n.vision_contact))
+  const tabFrets = active.map(tabPosition)
   const position = active.find(n => n.position)?.position
   const state = position?.shift ? ' · Shift '+position.shift : position?.held ? ' · Bridged gap' : ''
-  label.textContent = 'Finger estimates  ' + (tips.join('   ') || 'unavailable') +
-    '\nTab  ' + (tabFrets.join(' / ') || '—') + state
+  const relative = clip.capo ? ' (capo '+clip.capo+')' : ''
+  label.textContent = 'Physical frets  ' + (tips.join('   ') || 'unavailable') +
+    '\nOnset contacts'+relative+'  ' + (contacts.join(' / ') || '—') +
+    '\nTab'+relative+'  ' + (tabFrets.join(' / ') || '—') + state
 }
 
 function updateProgress() {

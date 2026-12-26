@@ -46,7 +46,13 @@ tool and attach its JSONL to the original upload.
 
 The tracker projects the previous hand into the current fretboard view before smoothing. It measures fingertip motion relative to the board, so a camera pan or zoom with a stationary hand should preserve contact. Missing hands or unreliable board geometry break the contact history. Regenerate older JSONL files to benefit from the motion correction.
 
-The importer estimates frame spacing from video timestamps. It needs a supported frame within 55 ms of the attack and at least two consistent, consecutive observations. The window expands at low frame rates. A skipped timestamp can span up to 2.1 frame periods, capped at 125 ms. An explicit unknown or lost frame breaks continuity. The editor reports missing, unsupported and inconsistent evidence.
+The importer estimates frame spacing from video timestamps. It looks for a supported frame within 55 ms of the attack and at least two observations of the same finger at the same fret. Neighboring attacks split the available contact frames at their midpoint. A skipped timestamp can span up to 2.1 frame periods, capped at 125 ms. A lost board or missing finger breaks contact continuity. A finger visible at the right fret but still moving at the onset can get reduced support if it settles immediately afterward.
+
+The solver scores only positions that produce the detected pitch. A reliable fret can help even if the string is uncertain. A neighboring string estimate gets discounted if it disagrees with the pitch. The solver discards that estimate if the finger already explains another note in the chord or a note still ringing from an earlier attack. When one finger could explain several chord tones, the editor flags the uncertainty unless another contact resolves it. For simultaneous notes at the same pitch, only the voice on the observed string gets credit for that contact.
+
+Only measured string contacts can supply string-specific evidence for shortening an earlier note. When the detector suggests overlapping notes, the solver also checks for a surviving spectral peak from the previous pitch. Unresolved frequencies provide no extra evidence.
+
+The inspector separates direct contact evidence from hand-only guidance. An amber close alternative is another playable position with a similar local score in the chosen voicing. The summary counts accepted contacts, conflicts and close choices, then compares the final assisted and audio-only positions for matching attacks. A gesture can justify a technique change. An audio-only technique that would displace a well-supported finger remains a review suggestion.
 
 ## Standalone tracker
 
@@ -87,12 +93,13 @@ Attach the downloaded predictions JSONL in the audio app alongside the same
 original recording. Frame zero contains a `source_checksum` (MD5 of the source
 bytes) for matching with the recording. Regenerate older JSONL without a matching checksum.
 The editor considers hand ranges and fingertip contacts independently.
-Each needs a continuous run including the closest frame and covering at
-least half the onset window. Two frames cap the weight at 0.65. Contacts
-require both neighboring wires, a visible fingertip and a score of at least
-0.6. A supported string narrows the evidence to that string. The editor
-adds the first video presentation offset to frame times and preserves initial
-audio silence. Variable frame rates can still affect which frame is selected.
+A contact needs repeated support across at least half the usable onset
+window. Two frames cap the weight at 0.65. Near-wire contacts and estimates
+with only one bordering wire get reduced weight and need extra support.
+The same finger and fret must agree before frames vote on string identity.
+Grouping visible fingers can estimate hand position but cannot add contacts.
+The editor adds the first video presentation offset to frame times and preserves
+initial audio silence. Variable frame rates can still affect which frame is selected.
 Audio provides pitch and timing, including when no visual evidence survives.
 
 ## Calibrating the fretboard
@@ -151,10 +158,14 @@ to leave string identity unknown. Assumes six strings and equal temperament.
   uv is normalized within the rectified span. visible indicates an in-frame
   model estimate for the tip. Occlusions can still fool the model.
   Missing hands yield null coordinates and unknown classifications.
-- A possible contact includes relative_fret and the numbered fret.
-  string requires nearby string evidence. Confidence is a heuristic score
-  from 0 to 1 for the candidate, not a calibrated probability. Unknown
-  contacts score zero. A resting or hovering finger can look pressed.
+- A possible contact includes `relative_fret` and the numbered fret.
+  `string` requires nearby string evidence. New traces include
+  `fret_confidence` for the location between wires. The existing
+  `confidence` also accounts for distance to the nearest string.
+  Both scores range from 0 to 1. Where measurable, `fret_position` and
+  `string_position` store fractional coordinates from the tracked wire
+  and string lines. Older traces still load using their existing scores
+  and normalized coordinates. A resting or hovering finger can look pressed.
   The tool cannot infer sounding notes, open strings or barre coverage.
 - `hand_fret_range` projects each finger into fractional frets and rejects
   outliers more than two frets from its median. Each finger estimates a
