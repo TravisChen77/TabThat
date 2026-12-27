@@ -12,6 +12,7 @@ from scipy.io.wavfile import read
 from fingering import (HARMONIC_INTERVALS, MAX_FRET, TUNING, add_alternatives,
                        compare_placements, describe_placement, fret_allowed)
 from hints import _range, MAX_FRAME_GAP, frame_period
+from slides import contour as fundamental_track
 
 
 def _hz(midi):
@@ -231,6 +232,147 @@ def _bend_start(track, candidates, target, previous_end, capo, tracks):
             return start
 
 
+def _open_target(samples, rate, target, previous_end, capo, tracks):
+    """Recover a bent fretted note mistaken for an open-string landing."""
+    if (not tracks or target['fret'] or target.get('vision_contact') or
+            target['start']-previous_end < .13 or target['end']-target['start'] < .18):
+        return
+    start = max(previous_end, target['start']-.2)
+    stop = target['start']+.17
+    times, pitch, score, level = fundamental_track(samples[round(start*rate):round(stop*rate)], rate)
+    times += start
+    # The sustained pitch may have much stronger upper partials than its root.
+    if np.median(score[-8:]) < .8 or abs(np.median(pitch[-8:])-target['pitch']) > .45:
+        return
+    for i in range(len(times)-14):
+        rise = pitch[i:]
+        base = round(float(rise[0]))
+        amount = target['pitch']-base
+        if (not 1 <= amount <= 4 or abs(rise[0]-base) > .38 or score[i:].min() < .55
+                or level[i:].min() < level[i:].max()*.15 or np.max(abs(np.diff(rise))) > .45
+                or np.minimum(0, np.diff(rise)).sum() < -.45
+                or np.count_nonzero((rise-base > .35) & (target['pitch']-rise > .55)) < 4):
+            continue
+        for string, tuning in enumerate(TUNING, 1):
+            fret = base-tuning-capo
+            if not 1 <= fret <= MAX_FRET-capo or not fret_allowed(target, fret, capo):
+                continue
+            if _gesture(tracks, 'bend', fret+capo, string, times[i], target['start']) == 1:
+                return dict(start=float(times[i]), end=target['end'], pitch=base, fret=fret,
+                            string=string, bend_semitones=amount, contour_only=True,
+                            confidence=min(.49, target['confidence']))
+
+
+def _slide_support(path, note, fret, string):
+    """Position near the sounding pitch, including the first frames after landing."""
+    return [f for t, f, s, _ in path if note['start']-.05 <= t < min(note['start']+.19, note['end'])
+            and abs(s-string) < 1.55 and abs(f-(fret-.45)) < 1.5]
+
+
+def _slide_run(run, capo, tracks):
+    """Place a sequence of slides as a unit. A reversal keeps its starting string."""
+    candidates = []
+    for string, base in enumerate(TUNING, 1):
+        frets = [n['pitch']-base-capo for n in run]
+        if any(not 1 <= f <= MAX_FRET-capo or not fret_allowed(n, f, capo)
+               or (n.get('vision_contact') and not n.get('placement_conflict') and n['string'] != string)
+               for n, f in zip(run, frets)):
+            continue
+        # Observed tips guide the choice among equivalent positions. A single
+        # visible endpoint can't prove a trajectory through an occlusion.
+        supports = [[_slide_support(path, n, f+capo, string) for path in tracks.values()]
+                    for n, f in zip(run, frets)]
+        fit = sum(max((min(3, len(points)) for points in row), default=0) for row in supports)
+        moved = []
+        for i in range(1, len(run)):
+            delta = frets[i]-frets[i-1]
+            moved.append(any(a and b and abs(np.median(b)-np.median(a)-delta) < min(2, abs(delta)*.65)
+                             for a, b in zip(supports[i-1], supports[i])))
+        # A short ascending transition could equally be a bend.
+        if any(0 < b-a <= 4 and not motion for a, b, motion in zip(frets, frets[1:], moved)):
+            continue
+        changes = sum(n['string'] != string for n in run)
+        candidates.append((-(fit + 3*sum(moved)), changes, max(frets), string, frets, moved))
+    if not candidates:
+        return False
+    score, _, _, string, frets, moved = min(candidates)
+    for n, fret in zip(run, frets):
+        n.update(string=string, fret=fret, vision_used=bool(score or n.get('vision_used')))
+    for prev, n, motion in zip(run, run[1:], moved):
+        up = n['pitch'] > prev['pitch']
+        detail = ('Part of the pitch path is unclear. Check for a new pick.'
+                  if n.get('partial_glide') else 'Pitch moves between sustained notes.')
+        if motion:
+            detail += ' Fingertip positions agree at both ends.'
+        elif score:
+            detail += ' Visible frets helped choose the string.'
+        _mark(n, 'slide_up' if up else 'slide_down', motion, detail)
+        if n['glide_start']-prev['end'] < .05:
+            prev['end'] = n['start']
+    return True
+
+
+def _slide(track, prev, n, capo, tracks):
+    """Require audible intermediate pitches between two isolated attacks."""
+    delta = n['pitch'] - prev['pitch']
+    t = n['start']
+    if (not 2 <= abs(delta) <= 17 or not 0 <= t-prev['end'] <= .35
+            or t-prev['start'] < .09 or n['end']-t < .06):
+        return False
+    times, freq, levels = track
+    a, b = times.searchsorted([max(prev['start'], prev['end']-.16), min(t+.09, n['end'])])
+    if b-a < 7 or levels[a:b].min() < .035*levels[a:b].max():
+        return False
+    progress = (69 + 12*np.log2(freq[a:b]/440) - prev['pitch']) / delta
+    origin = np.flatnonzero(abs(progress*delta) < .7)
+    target = np.flatnonzero(abs((progress-1)*delta) < .7)
+    if len(origin) < 2 or len(target) < 2:
+        return False
+    start, stop = origin[-1], target[0]
+    if stop-start < 4:
+        return False
+    middle = progress[start+1:stop]
+    # Ignore brief peaks on higher partials, but require ordered travel.
+    inside = middle[(middle > 0) & (middle < 1)]
+    if (len(inside) < max(3, .32*len(middle)) or
+            np.diff(np.r_[0, inside, 1]).min() < -.18 or
+            np.diff(np.r_[0, inside, 1]).max() > .49):
+        return False
+    left, right = times[a+start], times[a+stop]
+    motion = []
+    for path in tracks.values():
+        points = [v for v in path if left-.09 <= v[0] <= right+.09]
+        for first, last in zip(points, points[1:]):
+            if (last[0]-first[0] <= min(MAX_FRAME_GAP, 1.7*first[3])
+                    and abs(last[2]-first[2]) < 1.25):
+                motion.append((first[1], last[1]))
+    options = []
+    for string, base in enumerate(TUNING, 1):
+        f, g = prev['pitch']-base-capo, n['pitch']-base-capo
+        if not 1 <= min(f, g) <= max(f, g) <= MAX_FRET-capo:
+            continue
+        if any(not fret_allowed(note, fret, capo) or
+               (note.get('vision_contact') and note['string'] != string)
+               for note, fret in ((prev, f), (n, g))):
+            continue
+        lo, hi = sorted((f+capo, g+capo))
+        travel = sum((y-x)*np.sign(delta) for x,y in motion
+                     if lo-2 <= x <= hi+1 and lo-2 <= y <= hi+1)
+        video = travel >= 1
+        changes = (prev['string'] != string) + (n['string'] != string)
+        if not video and (changes or 0 < delta <= 4 or travel < -1):
+            continue
+        options.append((changes, -travel, string, f, g, video))
+    if not options:
+        return False
+    _, _, string, f, g, video = min(options)
+    prev.update(string=string, fret=f, end=t, vision_used=bool(video or prev.get('vision_used')))
+    n.update(string=string, fret=g)
+    _mark(n, 'slide_up' if delta > 0 else 'slide_down', video,
+          'Pitch crossed intermediate frets.' + (' Hand moved along the neck.' if video else ''))
+    return True
+
+
 def _legato(samples, rate, prev, n, capo, tracks):
     diff = n['pitch'] - prev['pitch']
     t = n['start']
@@ -358,6 +500,22 @@ def _analyze(samples, rate, track, notes, capo, observations, out_of_range, bend
                     for other in notes) for n in notes]
     i = 0
     while i < len(notes):
+        end = i+1
+        while (end < len(notes) and isolated[end-1] and isolated[end]
+               and notes[end].get('slide_origin') == notes[end-1]['start']):
+            end += 1
+        if end > i+1 and _slide_run(notes[i:end], capo, tracks):
+            isolated[i:end] = [False]*(end-i)
+            changed = True
+        i = end
+    for j in range(1, len(notes)):
+        prev, n = notes[j-1:j+1]
+        if (isolated[j-1] and isolated[j] and not prev.get('technique') and not n.get('technique')
+                and _slide(track, prev, n, capo, tracks)):
+            changed = True
+            isolated[j-1] = isolated[j] = False
+    i = 0
+    while i < len(notes):
         n = notes[i]
         if isolated[i] and 'technique' not in n:
             j = i+1
@@ -374,8 +532,14 @@ def _analyze(samples, rate, track, notes, capo, observations, out_of_range, bend
                         changed = True
                     break
             else:
-                start = _bend_start(track, bend_candidates, n,
-                                    max((p['end'] for p in notes[:i]), default=0), capo, tracks)
+                previous_end = max((p['end'] for p in notes[:i]), default=0)
+                start = _bend_start(track, bend_candidates, n, previous_end, capo, tracks)
+                if not start:
+                    start = _open_target(samples, rate, n, previous_end, capo, tracks)
+                    if start:
+                        if n.get('physical_bounds'):
+                            start['physical_bounds'] = n['physical_bounds']
+                        _mark(start, 'bend', True, 'Rising fundamental and sideways fingertip motion.')
                 if start:
                     absorbed.append(dict(n, reason='merged bend target'))
                     notes[i] = start
@@ -387,12 +551,16 @@ def _analyze(samples, rate, track, notes, capo, observations, out_of_range, bend
         i += 1
     # Allow one frame of overlap with the following attack on a different
     # string, but never move a note onto a string another voice will need.
+    slide_origins = {id(prev) for prev, dest in zip(notes, notes[1:])
+                     if dest.get('technique', '').startswith('slide')}
     for prev, n in zip(notes, notes[1:]):
         if not -.02 <= n['start']-prev['end'] <= .04:
             continue
         if any(x is not prev and x is not n
                and x['start'] < n['end'] - (0 if x['string'] == prev['string'] else .02)
                and x['end'] > prev['start'] for x in notes):
+            continue
+        if id(n) in slide_origins or any(x.get('technique', '').startswith('slide') for x in (prev, n)):
             continue
         if _legato(samples, rate, prev, n, capo, tracks):
             changed = True

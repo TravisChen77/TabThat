@@ -74,6 +74,9 @@ function readDraft(raw) {
           bend_semitones < .5 || bend_semitones > 4 : bend_semitones != null)) throw Error()
     previous = start
     last.set(string, n)
+    const shape = Array(6).fill(null)
+    for (const held of last.values()) if (held.end > start) shape[held.string-1] = held.fret
+    if (!playableShape(shape)) throw Error()
     return original.get(JSON.stringify(n)) || {...n, pitch: pitch(n), confidence: null,
       technique_source: technique ? 'manual' : undefined}
   })

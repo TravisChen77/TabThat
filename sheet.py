@@ -96,8 +96,8 @@ def _beam(kind, number):
 def articulation_links(notes):
     previous, links = {}, {}
     for i, n in enumerate(notes):
-        if n.technique in ('hammer_on', 'pull_off'):
-            tag = n.technique.replace('_', '-')
+        if n.technique in ('hammer_on', 'pull_off', 'slide_up', 'slide_down'):
+            tag = 'slide' if n.technique.startswith('slide_') else n.technique.replace('_', '-')
             links.setdefault(previous[n.string], []).append((tag, 'start'))
             links.setdefault(i, []).append((tag, 'stop'))
         previous[n.string] = i
@@ -148,6 +148,9 @@ def note_xml(measure, entry, chord, ticks, kind, part, continues, links, acciden
         if n.technique == 'bend':
             add(add(tech, 'bend'), 'bend-alter', f'{n.bend_semitones:g}')
         for tag, side in links.get(i, []):
+            if tag == 'slide':
+                add(marks, 'slide', type=side, number=str(n.string))
+                continue
             add(tech, tag, tag[0].upper() if side == 'start' else '',
                 type=side, number=str(n.string))
     add(tech, 'string', n.string)
@@ -193,7 +196,7 @@ def musicxml(performance, bpm=120, meter='4/4', pickup=0):
             limit = min(length, bar-offset)
             ticks, kind = next(pair for pair in VALUES if pair[0] <= limit)
             if not fragment:
-                marks = {'hammer_on': 'H', 'pull_off': 'P', 'harmonic': 'N.H.'}
+                marks = {'slide_up': 'slide up', 'slide_down': 'slide down', 'hammer_on': 'H', 'pull_off': 'P', 'harmonic': 'N.H.'}
                 labels = [f'bend +{n.bend_semitones:g}' if n.technique == 'bend'
                           else marks[n.technique] for _, n in group if n.technique]
                 if labels:

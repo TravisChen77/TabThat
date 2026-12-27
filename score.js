@@ -6,6 +6,8 @@ cursor.className = 'cursor'
 let scoreRows = [], scoreColumns = [], lastWidth = 0
 function tabText(n) {
   switch (n.technique) {
+    case 'slide_up': return '/'+n.fret
+    case 'slide_down': return '\\'+n.fret
     case 'hammer_on': return 'h'+n.fret
     case 'pull_off': return 'p'+n.fret
     case 'harmonic': return '<'+n.fret+'>'

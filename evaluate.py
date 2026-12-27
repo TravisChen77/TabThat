@@ -201,8 +201,8 @@ def report(rows):
         f'{len(rows)} clips, {sum(r["duration"] for r in rows):.1f} s of audio. '
         f'{sum(r["elapsed"] for r in rows):.2f} s total transcription time.',
         '', '## Draft diagnostics', '',
-        'The Low column counts played notes with activation below 0.5. These are review '
-        'candidates. Only verified references can establish false positives. '
+        'The Low column counts played notes with scores below 0.5, including pitches '
+        'estimated from the waveform alone. Only verified references can establish false positives. '
         'The Chords column counts tab columns containing two or more notes. Vision counts '
         'played notes that used a visual hint. Runtime includes extraction and '
         'transcription, excluding checksums, vision file generation and the paired audio-only rerun.',

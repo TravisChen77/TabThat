@@ -5,10 +5,11 @@ from typing import Literal
 from mido import Message, MidiFile, MidiTrack, MetaMessage
 from pydantic import BaseModel, Field, FiniteFloat, StrictBool, StrictInt, model_validator
 
-from fingering import HARMONIC_INTERVALS, MAX_FRET, TUNING
+from fingering import playable_shape, HARMONIC_INTERVALS, MAX_FRET, TUNING
 
 
-LEGATO = ('hammer_on', 'pull_off')
+SLIDES = ('slide_up', 'slide_down')
+LEGATO = ('hammer_on', 'pull_off', *SLIDES)
 BEND_RANGE = 4
 
 
@@ -16,7 +17,7 @@ class Position(BaseModel):
     """Shared by edited notes and verified annotations."""
     string: StrictInt = Field(ge=1, le=6)
     fret: StrictInt = Field(ge=0, le=MAX_FRET)
-    technique: Literal['hammer_on', 'pull_off', 'bend', 'harmonic'] | None = None
+    technique: Literal['slide_up', 'slide_down', 'hammer_on', 'pull_off', 'bend', 'harmonic'] | None = None
     bend_semitones: FiniteFloat | None = Field(default=None, strict=True, ge=.5, le=BEND_RANGE)
 
     @model_validator(mode='after')
@@ -33,6 +34,12 @@ class Position(BaseModel):
 
     def check_transition(self, previous):
         if self.technique not in LEGATO:
+            return
+        if self.technique in SLIDES:
+            if (not previous or previous.technique in ('harmonic', 'bend')
+                    or not self.fret or not previous.fret or self.fret == previous.fret
+                    or (self.fret > previous.fret) != (self.technique == 'slide_up')):
+                raise ValueError('A slide needs two fretted notes in the chosen direction on one string.')
             return
         if previous is None or previous.technique == 'harmonic':
             raise ValueError('A hammer-on or pull-off needs a previous fretted or open note on this string.')
@@ -69,6 +76,10 @@ class Performance(BaseModel):
                 raise ValueError('Pitch or fret disagrees with string and capo.')
             n.check_transition(last)
             previous[n.string] = n
+            shape = tuple(previous[s].fret if s in previous and previous[s].end > n.start
+                          else None for s in range(1, 7))
+            if not playable_shape(shape):
+                raise ValueError('Simultaneous frets exceed the playable hand shape.')
         return self
 
     def annotation(self):
@@ -87,10 +98,19 @@ class Performance(BaseModel):
         track = MidiTrack()
         performance.tracks.append(track)
         track.append(MetaMessage('set_tempo', tempo=500000))
-        # Select pitch-bend sensitivity (RPN 0), set a four-semitone range
+        # Use wider pitch wheels on channels with slides.
+        ranges = {n.string-1: BEND_RANGE for n in self.notes if n.technique == 'bend'}
+        previous = {}
+        for n in self.notes:
+            channel = n.string-1
+            if n.technique in SLIDES:
+                ranges[channel] = max(ranges.get(channel, BEND_RANGE), abs(previous[channel]-n.pitch))
+            previous[channel] = n.pitch
+        previous = {}
+        # Select pitch-bend sensitivity (RPN 0), set the channel range
         # and deselect the RPN. Other strings keep their default settings.
-        for channel in sorted({n.string-1 for n in self.notes if n.technique == 'bend'}):
-            for control, value in [(101, 0), (100, 0), (6, BEND_RANGE), (38, 0), (101, 127), (100, 127)]:
+        for channel in sorted(ranges):
+            for control, value in [(101, 0), (100, 0), (6, ranges[channel]), (38, 0), (101, 127), (100, 127)]:
                 track.append(Message('control_change', channel=channel, control=control, value=value))
         events = []
         released = [0] * 6
@@ -104,12 +124,21 @@ class Performance(BaseModel):
             # wheel before starting the next note on that string.
             events.append((end, 0, Message('note_off', channel=channel, note=n.pitch, velocity=0)))
             events.append((start, 2, Message('note_on', channel=channel, note=n.pitch, velocity=velocity)))
+            if n.technique in SLIDES and end-start >= 2:
+                delta = previous[channel] - n.pitch
+                ramp = min(150, round(.6 * (end-start)))
+                steps = min(32, ramp)
+                for i in range(steps+1):
+                    tick = start + round(ramp * i / steps)
+                    wheel = round(8191 * delta / ranges[channel] * (1-i/steps))
+                    events.append((tick, 1, Message('pitchwheel', channel=channel, pitch=wheel)))
+            previous[channel] = n.pitch
             if n.technique == 'bend' and end-start >= 2:
                 ramp = round(.6 * (end-start))
                 steps = min(32, ramp)
                 for i in range(1, steps+1):
                     tick = start + round(ramp * i / steps)
-                    wheel = round(8191 * n.bend_semitones / BEND_RANGE * i / steps)
+                    wheel = round(8191 * n.bend_semitones / ranges[channel] * i / steps)
                     events.append((tick, 1, Message('pitchwheel', channel=channel, pitch=wheel)))
                 events.append((end, 1, Message('pitchwheel', channel=channel, pitch=0)))
         previous = 0

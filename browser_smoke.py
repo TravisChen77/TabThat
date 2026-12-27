@@ -21,6 +21,41 @@ def check_techniques(page):
     assert page.is_hidden('#watch') and page.is_hidden('#show-video')
     assert page.locator('.note').count() == 0 and page.inner_text('#timer').startswith('Pause')
     page.click('#insert')
+    page.fill('#fret', '2')
+    page.click('#apply')
+    page.click('#add')
+    page.fill('#fret', '15')
+    page.click('#apply')
+    assert 'reach' in page.inner_text('#feedback')
+    page.click('#cancel')
+    for i, (technique, fret) in enumerate([('slide_up', 15), ('slide_down', 4)], 1):
+        page.click('#insert')
+        page.select_option('#string', '1')
+        page.fill('#start', str(i / 4))
+        page.fill('#end', str((i+1) / 4))
+        page.fill('#fret', str(fret))
+        page.select_option('#technique', technique)
+        page.click('#apply')
+    assert page.locator('.note').all_text_contents() == ['2', '/15', r'\4']
+    # Give this manual tab the measured timings of an automatic slide.
+    # Check the source cuts off at the sweep, including seeks at half speed.
+    assert page.evaluate("""() => {
+      const landing = notes[1]
+      const sweep = landing.start - .1
+      landing.glide_start = sweep
+      landing.slide_origin = notes[0].start
+      const [source, target] = synthEvents(0, 1)
+      const [during] = synthEvents(sweep + .05, .5)
+      delete landing.glide_start
+      delete landing.slide_origin
+      const close = (a, b) => Math.abs(a-b) < 1e-6
+      return close(source.offset + source.duration, sweep) &&
+        close(target.offset + target.glideDuration, landing.start) &&
+        during.note === landing && close(during.elapsed, .1) && close(during.glideDuration, .2)
+    }""")
+    for _ in range(3):
+        page.click('#undo')
+    page.click('#insert')
     page.fill('#fret', '5')
     page.select_option('#technique', 'hammer_on')
     page.click('#apply')
