@@ -7,6 +7,7 @@ from scipy.io.wavfile import read
 
 from timing import STRUM_US, attacks, onset_us, same_attack
 from fingering import TUNING
+from slides import recover_slides
 
 
 @cache
@@ -426,4 +427,5 @@ def detect(wav, *, refine=True, capo=0, bend_candidates=None):
     flag_resonance(notes, samples, rate)
     flag_open_resonance(notes, samples, rate, capo)
     short_attacks(output, samples, rate, notes)
+    recover_slides(notes, samples, rate)
     return notes

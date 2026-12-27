@@ -1,5 +1,15 @@
 # TabThat results
 
+## Electric guitar slides
+
+The [slide detector](TECHNIQUES.md#slides) and a wider local fretboard calibration changed TT-0024 from 32 played notes, four apparent chords and two slide suggestions to 20 played notes, zero chords and 13 slide suggestions. Six notes scored below 0.5. The editor flagged 14 notes in total, including uncertain transitions. These counts describe the draft. No verified reference was available to score pitch, position or slide accuracy.
+
+The other 24 recordings retained identical note lists compared with the previous slide detector. The 25 recordings took 11.81 seconds to process locally, including 0.47 seconds for TT-0024, excluding checksums and generating hand tracking. Eight recordings had saved tracking. MIDI and MusicXML generation passed for all 25.
+
+All 142 app tests and 17 tracker tests passed. Ten generated three-note runs recovered all pitches and both slide directions within 50 ms of the expected note times, including signals with a louder octave. Chrome passed the editor checks. Uploading the original MOV in Auto mode reproduced the evaluated pitches, fingerings and slide times.
+
+**Next step** — Hand-label TT-0024, especially the possible separate picks from 5.5 to 7.2 seconds and the fast reversal from 8.7 to 9.4 seconds.
+
 ## Fast runs, chords and video tracking
 
 Basic Pitch often merged short notes or omitted them when a quieter note followed a louder one. The detector now reuses the same model output to look for shorter candidates. In a fast single-note line it checks whether a new pitch dominates multiple short audio windows. It requires a run of at least four attacks with changing pitches and two strong detections. An isolated weak candidate or a gap in a scale alone cannot add a note.

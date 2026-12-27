@@ -5,7 +5,7 @@ const audio = $('audio')
 const video = $('video')
 const tuning = [64, 59, 55, 50, 45, 40]
 const harmonicIntervals = {5: 24, 7: 19, 12: 12}
-const techniqueNames = {hammer_on: 'Hammer-on', pull_off: 'Pull-off', bend: 'Bend', harmonic: 'Natural harmonic'}
+const techniqueNames = {slide_up: 'Slide up', slide_down: 'Slide down', hammer_on: 'Hammer-on', pull_off: 'Pull-off', bend: 'Bend', harmonic: 'Natural harmonic'}
 const previewDuration = 1.5
 const strumMicroseconds = 55000  // timing.STRUM_US
 let clip, notes, current, buttons, stopAt, videoUrl, timingSource
@@ -37,13 +37,20 @@ function noteName(midi) {
   const names = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
   return names[midi%12] + (Math.floor(midi/12)-1)
 }
+function slide(note) {
+  return note.technique === 'slide_up' || note.technique === 'slide_down'
+}
 function legato(note) {
+  if (slide(note)) return true
   return note.technique === 'hammer_on' || note.technique === 'pull_off'
 }
 function predecessor(note, exclude = null) {
   return notes.findLast(n => n !== exclude && n.string === note.string && n.start < note.start)
 }
 function validLink(note, previous) {
+  if (slide(note)) return previous && !['harmonic','bend'].includes(previous.technique) &&
+    previous.fret > 0 && note.fret > 0 &&
+    (note.technique === 'slide_up' ? previous.fret < note.fret : previous.fret > note.fret)
   return previous && previous.technique !== 'harmonic' &&
     (note.technique === 'hammer_on' ? previous.fret < note.fret : previous.fret > note.fret)
 }
@@ -62,6 +69,22 @@ function playableShape(frets) {
     }
   }
   return fingers <= 4
+}
+function recordedBounds(note) {
+  if (manualSession) return null
+  return clip.notes.find(n => n.physical_bounds && n.start === note.start)?.physical_bounds
+}
+function positionIssue(draft, exclude) {
+  const live = notes.filter(n => n !== exclude && n.start < draft.end && draft.start < n.end)
+  for (const at of [draft.start, ...live.map(n => Math.max(n.start, draft.start))]) {
+    const shape = Array(6).fill(null)
+    for (const n of live) if (n.start <= at && at < n.end) shape[n.string-1] = n.fret
+    shape[draft.string-1] = draft.fret
+    if (!playableShape(shape)) return 'These simultaneous frets exceed one hand’s reach. Adjust the timing or fingering.'
+  }
+  const bounds = recordedBounds(draft)
+  if (bounds && draft.fret && (draft.fret + clip.capo < bounds[0] || draft.fret + clip.capo > bounds[1]))
+    return 'Video limits this attack to physical frets '+bounds.join('–')+'. Check the tracking or use Audio only.'
 }
 function alternatives(note) {
   // Consider every position in a stable ring so repeated clicks reach each
@@ -96,6 +119,7 @@ function alternatives(note) {
 function time(value) { return Number(value.toFixed(4)) }
 function needsReview(note) {
   return (note.confidence != null && note.confidence < .5) ||
+    (slide(note) && note.partial_glide) ||
     note.placement_conflict || note.placement_alternative || note.ambiguous_contact || note.technique_suggestion ||
     note.damped || note.audio_end > note.end
 }
@@ -175,6 +199,8 @@ function techniqueInfo() {
       ? 'Touch fret ' + fret + ' lightly for ' + noteName(pitch({fret, technique, string:Number($('string').value)})) + '.'
       : 'Enter the touch fret (5, 7 or 12) relative to the capo.',
     bend: 'Enter the starting fret. A full bend raises it by two semitones.',
+    slide_up: 'Slide from a lower fretted note on this string.',
+    slide_down: 'Slide from a higher fretted note on this string.',
     hammer_on: 'Hammer onto this fret from a lower fret on the same string.',
     pull_off: 'Pull off to this fret from a higher fret on the same string.'
   }
@@ -220,7 +246,8 @@ function select(note, listen = false) {
   }
   if (!current) return
   fields(current)
-  const score = note.confidence == null ? 'Manual' : 'Audio score ' + note.confidence.toFixed(2)
+  const score = note.contour_only ? 'Pitch estimated from waveform · Check by ear' :
+    note.confidence == null ? 'Manual' : 'Audio score ' + note.confidence.toFixed(2)
   $('selection').textContent = noteName(note.pitch) +
     ' · Selected ' + (index+1) + ' of ' + notes.length
   $('note-detail').textContent = [score,
@@ -313,9 +340,9 @@ $('restore').onclick = () => {
   if (!options.length) {
     return status('feedback', 'This pitch is outside the fret range. Add a corrected pitch at the playhead.', true)
   }
-  const pick = options.find(p => !conflict({...n, ...p}))
+  const pick = options.find(p => !conflict({...n, ...p}) && !positionIssue({...n, ...p}))
   add({...n, ...(pick || options[0])})
-  if (!pick) status('feedback', 'All candidates overlap another note. Check the timing first.', true)
+  if (!pick) status('feedback', 'No available position fits this attack. Check timing and tracking.', true)
 }
 function insert(start, end) {
   const string = [1, 2, 3, 4, 5, 6].find(string => !conflict({start, end, string}))
@@ -360,12 +387,12 @@ function change(replacement) {
     const previous = predecessor(n)
     if (previous === expected && validLink(n, previous)) return n
     cleared = true
-    const {technique, technique_source, technique_evidence, ...plain} = n
+    const {technique, technique_source, technique_evidence, slide_origin, glide_start, partial_glide, ...plain} = n
     return plain
   })
   render(replacement || notes[index] || notes.at(-1))
   saveDraft()
-  if (cleared) status('feedback', 'A linked hammer-on or pull-off lost its starting note. Undo restores it.')
+  if (cleared) status('feedback', 'A linked technique lost its starting note. Undo restores it.')
 }
 $('undo').onclick = () => {
   if (!canLeaveNote()) return
@@ -378,8 +405,8 @@ $('delete').onclick = () => { if (canLeaveNote()) change(null) }
 $('cycle').onclick = () => {
   const next = alternatives(current)[0]
   if (!next) return
-  const {pitch, start, end, confidence, technique, bend_semitones} = current
-  change({...next, pitch, start, end, confidence, technique, bend_semitones,
+  const {pitch, start, end, confidence, contour_only, technique, bend_semitones} = current
+  change({...next, pitch, start, end, confidence, contour_only, technique, bend_semitones,
     physical_bounds: current.physical_bounds,
     technique_source: technique ? 'manual' : undefined})
 }
@@ -399,6 +426,10 @@ $('edit').onsubmit = event => {
     return status('feedback', 'String ' + draft.string + ' is busy from ' +
       time(occupied.start) + ' to ' + time(occupied.end) + ' s.', true)
   }
+  const issue = positionIssue(draft, current)
+  if (issue) return status('feedback', issue, true)
+  const bounds = recordedBounds(draft)
+  if (bounds) draft.physical_bounds = bounds
   const technique = $('technique').value
   if (technique) {
     draft.technique = technique
@@ -408,6 +439,7 @@ $('edit').onsubmit = event => {
       return status('feedback', 'A natural harmonic needs a touch at fret 5, 7 or 12.', true)
     }
     if (legato(draft) && !validLink(draft, predecessor(draft, current))) {
+      if (slide(draft)) return status('feedback', 'A slide needs a previous fretted note on this string in the chosen direction.', true)
       const direction = technique === 'hammer_on' ? 'lower' : 'higher'
       return status('feedback', 'The previous note on this string must have a ' +
         direction + ' fret and cannot be a harmonic.', true)
@@ -421,11 +453,13 @@ $('edit').onsubmit = event => {
   }
   const samePitch = current && current.pitch === draft.pitch
   draft.confidence = samePitch ? current.confidence : null
+  if (samePitch && current.contour_only) draft.contour_only = true
   if (samePitch && current.start === draft.start && current.string === draft.string &&
       current.fret === draft.fret && current.technique === draft.technique) {
     for (const key of ['position','physical_bounds','vision_used','vision_evidence','vision_changed','audio_position',
                        'vision_contact','contact_status','ambiguous_contact','placement_alternative','technique_suggestion',
-                       'placement_conflict','short_attack','connected_attack','recovered']) {
+                       'placement_conflict','short_attack','connected_attack','recovered',
+                       'slide_origin','glide_start','partial_glide']) {
       if (key in current) draft[key] = current[key]
     }
     if (current.end === draft.end) {

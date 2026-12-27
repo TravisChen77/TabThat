@@ -129,7 +129,7 @@
         </div>
         <div class="row tools" id="technique-key" hidden>
           <button id="next-technique">Next technique</button>
-          <span><b>h</b> Hammer-on</span><span><b>p</b> Pull-off</span>
+          <span><b>/ \</b> Slide</span><span><b>h</b> Hammer-on</span><span><b>p</b> Pull-off</span>
           <span><b>b</b> Bend</span><span><b>&lt; &gt;</b> Natural harmonic</span>
         </div>
       </div>
@@ -165,6 +165,8 @@
             <div class="row technique-fields">
               <label>Technique<select id="technique" aria-describedby="technique-info">
                 <option value="">None</option>
+                <option value="slide_up">Slide up (/)</option>
+                <option value="slide_down">Slide down (\)</option>
                 <option value="hammer_on">Hammer-on</option>
                 <option value="pull_off">Pull-off</option>
                 <option value="bend">Bend</option>
@@ -212,7 +214,7 @@
   <p><kbd>Enter</kbd> Apply changes inside the editor</p>
   <p>Click the staff to seek. Select a fret to hear it. Switch between the original recording and synthesized tab at any time.</p>
   <p>Sheet music uses an octave-down guitar clef and estimates rhythm. Adjust the tempo, meter and first beat before printing or exporting MusicXML. Timing edits still use the recording's original seconds.</p>
-  <p>Set hammer-ons and pull-offs on the destination note. A bend such as <b>7b9</b> raises fret 7 by two semitones. For a natural harmonic such as <b>&lt;7&gt;</b>, lightly touch the string at the marked fret.</p>
+  <p>Set slides, hammer-ons and pull-offs on the destination note. A bend such as <b>7b9</b> raises fret 7 by two semitones. For a natural harmonic such as <b>&lt;7&gt;</b>, lightly touch the string at the marked fret.</p>
 </dialog>
 </body>
 </html>

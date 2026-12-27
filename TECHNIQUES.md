@@ -1,5 +1,18 @@
 # Guitar techniques and sheet music
 
+## Slides
+
+Mark the destination with `slide_up` or `slide_down`. Two fretted notes on one string can span the neck in sequence. Overlapping notes still need to fit a single hand shape. The editor, annotation JSON, ASCII tab and MusicXML preserve direction. During full playback Synth uses the measured sweep when available, reaching the target pitch at the tab timestamp. Manual slides, previews and MIDI approximate the glide with a short ramp at the destination.
+
+Basic Pitch sometimes splits a sustained note or reports its louder octave as another string. For solo phrases with a clear sweep through several pitches, `slides.py` checks the waveform period every 10 ms. It groups stable pitches, checks for intermediate pitches moving in the same direction and keeps displaced detections available for review. Evidence of another voice, a strong simultaneous octave or a fresh pick can prevent a rewrite. **Pitch estimated from waveform** indicates an endpoint without a matching model pitch. Its heuristic score is capped below 0.5.
+
+The solver places connected slides on a common string, including reversals. It checks the physical limits at each endpoint and uses visible fingertips to choose among playable strings. An ascending slide of four semitones or less needs supporting hand movement because a bend can sound similar. Video may help choose the string even when the motion itself is obscured. The detector can miss slides in chords, isolated short slides and one-fret slides. When part of a glide is unclear, use **Next flagged** to check for a separate pick.
+
+### ElectricSlidesgoodAngle (TT-0024)
+
+The previous draft showed repeated open D notes and a simultaneous octave from about 1.6 to 2.8 seconds. The revised draft sustains the D on A-string fret 5. The local calibration now covers the nut through fret 17. The opening estimates are `3/5`, `5/7` and `7/12` on the A string. At 13.04 seconds the pitch rises while a fingertip moves across the strings, suggesting a bend from G-string fret 7. Check the transitions at 5.5–7.2 and 8.7–9.4 seconds by ear. The recording has no verified reference.
+
+
 ## What changed around 8 seconds
 
 In TT-0009, the old draft put notes at frets 15, 16 and 19 together. At 7.99 s the audio has a B4 near 494 Hz and a very strong octave near 988 Hz. The octave peak was about 2.4 times the fundamental in a 120 ms window. Strong third and fifth partials of B4 and little independent support for B5 point to an overtone. Simultaneous weak bass detections made the solver choose a high position for the whole group.
@@ -10,7 +23,7 @@ For open strings, TabThat checks whether a low-scoring pitch is already ringing 
 
 ## Reading a suggestion
 
-The model is still Basic Pitch. A second pass checks the waveform and uses calibrated fingertip paths when available. No new model was trained. **Next technique** steps through the proposed markings. The inspector says which signals contributed. The note score comes from Basic Pitch and does not measure confidence in the technique.
+The model is still Basic Pitch. A second pass checks the waveform and uses calibrated fingertip paths when available. No new model was trained. **Next technique** steps through the proposed markings. The inspector says which signals contributed. The audio score measures support for the note. A high score can still accompany an uncertain technique.
 
 | Marking | Audio evidence | Video evidence |
 | --- | --- | --- |
@@ -22,7 +35,7 @@ Only tracking matched to the recording checksum can support a gesture. The metho
 
 **Sheet music** uses a single octave-down guitar staff. A short initial sequence of attack intervals suggests a tempo. The editor starts in 4/4. Adjust the grid before printing or downloading MusicXML. Strummed notes share one written duration. Overlapping independent rhythms, tempo changes, swing and tuplets can give misleading rests or ties. Playback follows the recorded attacks through edits and view changes.
 
-## Local checks
+## Earlier checks before slide detection
 
 - 71 app tests and 7 tracker tests passed. The two bundled WAVs recovered all 16 expected pitches in order. The synthetic technique exercise recovered four bends of one to four semitones, one hammer-on, one pull-off and a natural harmonic. Picked notes and mild vibrato were left unmarked.
 - Chrome exercised video synchronization, note selection in both views, editing and undo, the synth, print generation and downloads. All 25 drafts retained every note ID in the engraved score at both 350 and 850 pixels.

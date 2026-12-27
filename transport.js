@@ -57,21 +57,27 @@ async function playSynth(events, wholeTab = false) {
     for (const {note, duration} of events) {
       if (note.technique === 'harmonic') continue
       // A raised pitch consumes the buffer faster. Legato skips the noisy pick.
-      const needed = duration * 2 ** ((note.bend_semitones || 0) / 12) + (legato(note) ? .012 : 0)
+      const rise = slide(note) ? Math.max(0, predecessor(note).pitch-note.pitch) : note.bend_semitones || 0
+      const needed = duration * 2 ** (rise / 12) + (legato(note) ? .012 : 0)
       lengths.set(note.pitch, Math.max(lengths.get(note.pitch) ?? previewDuration, needed))
     }
     const buffers = new Map()
     for (const [midi, duration] of lengths) buffers.set(midi, pluckBuffer(midi, duration))
 
     const start = synthContext.currentTime + .02
-    for (const {note, offset, duration, elapsed=0} of events) {
+    for (const {note, offset, duration, elapsed=0, glideDuration} of events) {
       const onset = start + offset
       const end = onset + duration
       const harmonic = note.technique === 'harmonic'
       const source = harmonic ? synthContext.createOscillator() : synthContext.createBufferSource()
       if (harmonic) source.frequency.value = 440 * 2 ** ((note.pitch - 69) / 12)
       else source.buffer = buffers.get(note.pitch)
-      if (note.technique === 'bend') {
+      if (slide(note)) {
+        const ramp = glideDuration ?? Math.min(.15, .6 * (elapsed + duration))
+        const cents = 100 * (predecessor(note).pitch - note.pitch)
+        source.detune.setValueAtTime(cents * Math.max(0, 1-elapsed/ramp), onset)
+        if (elapsed < ramp) source.detune.linearRampToValueAtTime(0, onset + ramp - elapsed)
+      } else if (note.technique === 'bend') {
         // Match the MIDI ramp and resume partway through it after a seek.
         const ramp = .6 * (elapsed + duration)
         const cents = 100 * note.bend_semitones
@@ -241,16 +247,34 @@ function tick() {
   syncVideo()
   if (!audio.paused) animation = requestAnimationFrame(tick)
 }
+function synthEvents(t, rate) {
+  // Automatic slides are timestamped at the landing. Play the measured
+  // sweep before that time, shortening the source so the voices don't double.
+  const windows = new Map(notes.map(n => [n, {start: n.start, end: n.end}]))
+  for (const n of notes) {
+    if (!slide(n) || !(n.glide_start < n.start)) continue
+    const prev = predecessor(n)
+    if (!prev || prev.start !== n.slide_origin || n.glide_start <= prev.start) continue
+    windows.get(prev).end = Math.min(prev.end, n.glide_start)
+    windows.get(n).start = n.glide_start
+  }
+  const events = []
+  for (const [note, {start, end}] of windows) {
+    if (end <= t) continue
+    events.push({
+      note, offset: Math.max(0, start-t)/rate,
+      duration: (end-Math.max(start,t))/rate,
+      elapsed: Math.max(0,t-start)/rate,
+      glideDuration: start < note.start ? (note.start-start)/rate : undefined
+    })
+  }
+  return events
+}
 function scheduleVoices() {
   stopSynth()
   audio.muted = $('synth').checked
   if (!audio.muted || audio.paused || audio.seeking) return
-  const t = audio.currentTime
-  const events = notes.filter(n => n.end > t).map(note => ({
-    note, offset: Math.max(0,note.start-t)/audio.playbackRate,
-    duration: (note.end-Math.max(note.start,t))/audio.playbackRate,
-    elapsed: Math.max(0,t-note.start)/audio.playbackRate,
-  }))
+  const events = synthEvents(audio.currentTime, audio.playbackRate)
   if (events.length) playSynth(events, true)
 }
 function startTransport() {

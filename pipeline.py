@@ -165,7 +165,7 @@ def tab_token(note):
         return f"{fret}b{fret + note['bend_semitones']:g}"
     if technique == 'harmonic':
         return f'<{fret}>'
-    return {'hammer_on': 'h', 'pull_off': 'p'}.get(technique, '') + str(fret)
+    return {'slide_up': '/', 'slide_down': '\\', 'hammer_on': 'h', 'pull_off': 'p'}.get(technique, '') + str(fret)
 
 
 def render(notes, dropped):
