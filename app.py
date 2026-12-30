@@ -10,22 +10,24 @@ from typing import Literal
 from fastapi import FastAPI, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
-from exports import Performance
-import vision_bridge
-from pipeline import transcribe, render, file_checksum
-from sheet import engrave, musicxml
+from tabthat.exports import Performance
+from tabthat.vision import bridge as vision_bridge
+from tabthat.pipeline import transcribe, render, file_checksum
+from tabthat.sheet import engrave, musicxml
 
+ROOT = Path(__file__).resolve().parent
+WEB = ROOT / 'web'
 app = FastAPI()
 
 
 @app.get('/')
 def index():
-    return FileResponse(Path(__file__).with_name('index.html'))
+    return FileResponse(WEB / 'index.html')
 
 
 @app.get('/demo/{sample}')
 def demo(sample: Literal['riff', 'scale']):
-    return FileResponse(Path(__file__).parent / 'fixtures' / f'{sample}.wav')
+    return FileResponse(ROOT / 'fixtures' / f'{sample}.wav')
 
 
 # Local review is opt-in. Only serve explicitly chosen samples whose contents
@@ -81,7 +83,7 @@ def review_file(sample: str, x_tabthat: str = Header('')):
 @app.get('/{asset}')
 def editor(asset: Literal['editor.css', 'editor.js', 'drafts.js', 'intake.js', 'calibration.js',
                           'score.js', 'transport.js', 'sheet.js', 'chords.js']):
-    return FileResponse(Path(__file__).with_name(asset))
+    return FileResponse(WEB / asset)
 
 
 def identify(checksum, filename):
