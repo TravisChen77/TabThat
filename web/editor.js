@@ -70,11 +70,45 @@ function playableShape(frets) {
   }
   return fingers <= 4
 }
-function recordedBounds(note) {
+// Always measure from the original onsets, never from a previous edit.
+// Nearest wins inside the strum window, including a shift to an untracked
+// played attack. Unmeasured discarded noise does not define a new attack.
+function recordedAttack(start) {
   if (manualSession) return null
-  return clip.notes.find(n => n.physical_bounds && n.start === note.start)?.physical_bounds
+  const onset = Math.round(start * 1e6)
+  let nearest = null, distance = strumMicroseconds
+  for (const events of [clip.notes, clip.dropped]) {
+    for (const n of events) {
+      if (events === clip.dropped && !n.physical_bounds) continue
+      const gap = Math.abs(Math.round(n.start * 1e6) - onset)
+      if (gap > distance) continue
+      if (gap === distance && nearest &&
+          (n.start > nearest.start || (n.start === nearest.start && nearest.physical_bounds))) continue
+      nearest = n
+      distance = gap
+    }
+  }
+  return nearest
 }
-function positionIssue(draft, exclude) {
+function recordedBounds(note) {
+  return recordedAttack(note.start)?.physical_bounds
+}
+function spanIssue(note, bounds) {
+  const physical = note.fret + clip.capo
+  if (bounds && note.fret && (physical < bounds[0] || physical > bounds[1]))
+    return 'Video limits this attack to physical frets '+bounds.join('–')+'. Check the tracking or use Audio only.'
+}
+function validatePlacement(draft, exclude, bounds = recordedBounds(draft)) {
+  if (!Number.isInteger(draft.string) || draft.string < 1 || draft.string > 6 ||
+      !Number.isInteger(draft.fret) || draft.fret < 0 || draft.fret + clip.capo > 19)
+    return 'Choose a valid string and fret for this capo.'
+  if (!(0 <= draft.start && draft.start < draft.end && draft.end <= clip.duration_s))
+    return 'End must follow start and stay within the recording.'
+  const issue = spanIssue(draft, bounds)
+  if (issue) return issue
+  const occupied = conflict(draft, exclude)
+  if (occupied) return 'String ' + draft.string + ' is busy from ' +
+    time(occupied.start) + ' to ' + time(occupied.end) + ' s.'
   const live = notes.filter(n => n !== exclude && n.start < draft.end && draft.start < n.end)
   for (const at of [draft.start, ...live.map(n => Math.max(n.start, draft.start))]) {
     const shape = Array(6).fill(null)
@@ -82,39 +116,21 @@ function positionIssue(draft, exclude) {
     shape[draft.string-1] = draft.fret
     if (!playableShape(shape)) return 'These simultaneous frets exceed one hand’s reach. Adjust the timing or fingering.'
   }
-  const bounds = recordedBounds(draft)
-  if (bounds && draft.fret && (draft.fret + clip.capo < bounds[0] || draft.fret + clip.capo > bounds[1]))
-    return 'Video limits this attack to physical frets '+bounds.join('–')+'. Check the tracking or use Audio only.'
+  if (legato(draft) && !validLink(draft, predecessor(draft, exclude))) {
+    if (slide(draft)) return 'A slide needs a previous fretted note on this string in the chosen direction.'
+    const direction = draft.technique === 'hammer_on' ? 'lower' : 'higher'
+    return 'The previous note on this string must have a ' +
+      direction + ' fret and cannot be a harmonic.'
+  }
 }
 function alternatives(note) {
   // Consider every position in a stable ring so repeated clicks reach each
   // valid string, including ones freed since the prediction was generated.
   const options = positions(note.pitch, note.technique)
   const i = options.findIndex(p => p.string === note.string)
-  const others = notes.filter(n => n !== note && note.start < n.end && n.start < note.end)
-  const busy = new Set(others.map(n => n.string))
-  const shapes = []
-  let live = []
-  for (const n of others) {
-    live = live.filter(old => old.end > n.start)
-    live.push(n)
-    const shape = Array(6).fill(null)
-    for (const old of live) shape[old.string - 1] = old.fret
-    shapes.push(shape)
-  }
-  return [...options.slice(i + 1), ...options.slice(0, i)].filter(p => {
-    if (note.physical_bounds && p.fret) {
-      const [lo, hi] = note.physical_bounds
-      if (p.fret + clip.capo < lo || p.fret + clip.capo > hi) return false
-    }
-    const option = {...note, ...p}
-    if (legato(note) && !validLink(option, predecessor(option, note))) return false
-    return !busy.has(p.string) && shapes.every(shape => {
-      const test = shape.slice()
-      test[p.string - 1] = p.fret
-      return playableShape(test)
-    })
-  })
+  const bounds = recordedBounds(note)
+  return [...options.slice(i + 1), ...options.slice(0, i)].filter(p =>
+    !validatePlacement({...note, ...p}, note, bounds))
 }
 function time(value) { return Number(value.toFixed(4)) }
 function needsReview(note) {
@@ -291,6 +307,7 @@ function render(note) {
   const techniques = notes.filter(n => n.technique).length
   $('technique-key').hidden = !techniques
   $('next-technique').textContent = 'Next technique (' + techniques + ')'
+  updateDroppedReview()
   drawScore(columns)
   if (sheetView) drawSheet()
   $('undo').disabled = !undo.length
@@ -333,16 +350,39 @@ function positions(midi, technique) {
   return tuning.map((base, i) => ({string: i + 1, fret: midi - base - clip.capo}))
     .filter(p => p.fret >= 0 && p.fret <= 19 - clip.capo)
 }
+// Resolution follows the note through edits, draft recovery, deletion and Undo.
+function detectionKey(n, index) {
+  return JSON.stringify([index, n.start, n.pitch])
+}
+const resolvedDetections = new Set()
+function updateDroppedReview() {
+  resolvedDetections.clear()
+  for (const n of notes) if (n.detection) resolvedDetections.add(n.detection)
+  const list = $('dropped')
+  const selected = list.value
+  list.replaceChildren(...clip.dropped.map((n, i) => {
+    const resolved = resolvedDetections.has(detectionKey(n, i))
+    const label = [time(n.start)+' s', 'MIDI '+n.pitch, n.reason].join(' · ')
+    const option = new Option(resolved ? 'Resolved · '+label : label, i)
+    option.disabled = resolved
+    return option
+  }))
+  const available = [...list.options].filter(o => !o.disabled)
+  list.value = (available.find(o => o.value === selected) || available[0] || list.options[0])?.value ?? ''
+  $('hear').disabled = $('restore').disabled = !available.length
+}
 $('hear').onclick = () => listenToOriginal(clip.dropped[$('dropped').value].start)
 $('restore').onclick = () => {
-  const n = clip.dropped[$('dropped').value]
+  if (!canLeaveNote()) return
+  const index = $('dropped').selectedIndex
+  const n = clip.dropped[index]
+  if (!n || resolvedDetections.has(detectionKey(n, index))) return
   const options = positions(n.pitch, n.technique)
-  if (!options.length) {
-    return status('feedback', 'This pitch is outside the fret range. Add a corrected pitch at the playhead.', true)
-  }
-  const pick = options.find(p => !conflict({...n, ...p}) && !positionIssue({...n, ...p}))
-  add({...n, ...(pick || options[0])})
-  if (!pick) status('feedback', 'No available position fits this attack. Check timing and tracking.', true)
+  const pick = options.find(p => !validatePlacement({...n, ...p}, null))
+  // An impossible pitch can still be corrected in the form. Never default
+  // to a different pitch and silently resolve the original conflict.
+  add({...n, ...(pick || options[0] || {string: 1, fret: ''}), detection: detectionKey(n, index)})
+  if (!pick) status('feedback', 'No available position fits this attack. Correct the note or use Audio only.', true)
 }
 function insert(start, end) {
   const string = [1, 2, 3, 4, 5, 6].find(string => !conflict({start, end, string}))
@@ -370,6 +410,15 @@ $('edit').oninput = () => {
   saveDraft()
 }
 function change(replacement) {
+  if (replacement) {
+    const bounds = recordedBounds(replacement)
+    const issue = validatePlacement(replacement, current, bounds)
+    if (issue) return status('feedback', issue, true)
+    if (bounds) replacement.physical_bounds = bounds
+    else delete replacement.physical_bounds
+    const detection = timingSource.detection
+    if (detection) replacement.detection = detection
+  }
   pendingEdit = false
   undo.push({notes: [...notes], current: current || beforeAdd})
   const index = notes.indexOf(current)
@@ -407,7 +456,6 @@ $('cycle').onclick = () => {
   if (!next) return
   const {pitch, start, end, confidence, contour_only, technique, bend_semitones} = current
   change({...next, pitch, start, end, confidence, contour_only, technique, bend_semitones,
-    physical_bounds: current.physical_bounds,
     technique_source: technique ? 'manual' : undefined})
 }
 $('edit').onsubmit = event => {
@@ -418,18 +466,6 @@ $('edit').onsubmit = event => {
     // Preserve the unrounded timestamps of untouched fields.
     draft[field] = time(timingSource[field]) === value ? timingSource[field] : value
   }
-  if (draft.end <= draft.start || draft.end > clip.duration_s) {
-    return status('feedback', 'End must follow start and stay within the recording.', true)
-  }
-  const occupied = conflict(draft, current)
-  if (occupied) {
-    return status('feedback', 'String ' + draft.string + ' is busy from ' +
-      time(occupied.start) + ' to ' + time(occupied.end) + ' s.', true)
-  }
-  const issue = positionIssue(draft, current)
-  if (issue) return status('feedback', issue, true)
-  const bounds = recordedBounds(draft)
-  if (bounds) draft.physical_bounds = bounds
   const technique = $('technique').value
   if (technique) {
     draft.technique = technique
@@ -438,12 +474,6 @@ $('edit').onsubmit = event => {
     if (technique === 'harmonic' && !(draft.fret in harmonicIntervals)) {
       return status('feedback', 'A natural harmonic needs a touch at fret 5, 7 or 12.', true)
     }
-    if (legato(draft) && !validLink(draft, predecessor(draft, current))) {
-      if (slide(draft)) return status('feedback', 'A slide needs a previous fretted note on this string in the chosen direction.', true)
-      const direction = technique === 'hammer_on' ? 'lower' : 'higher'
-      return status('feedback', 'The previous note on this string must have a ' +
-        direction + ' fret and cannot be a harmonic.', true)
-    }
   }
   draft.pitch = pitch(draft)
   if (current && ['start','end','string','fret','technique','bend_semitones']
@@ -451,22 +481,16 @@ $('edit').onsubmit = event => {
     if (pendingEdit) $('cancel').click()
     return
   }
-  const samePitch = current && current.pitch === draft.pitch
-  draft.confidence = samePitch ? current.confidence : null
-  if (samePitch && current.contour_only) draft.contour_only = true
-  if (samePitch && current.start === draft.start && current.string === draft.string &&
-      current.fret === draft.fret && current.technique === draft.technique) {
-    for (const key of ['position','physical_bounds','vision_used','vision_evidence','vision_changed','audio_position',
-                       'vision_contact','contact_status','ambiguous_contact','placement_alternative','technique_suggestion',
-                       'placement_conflict','short_attack','connected_attack','recovered',
-                       'slide_origin','glide_start','partial_glide']) {
-      if (key in current) draft[key] = current[key]
-    }
-    if (current.end === draft.end) {
-      for (const key of ['detected_end','audio_end','damped']) {
-        if (key in current) draft[key] = current[key]
-      }
-    }
+  const onset = attackTime(draft)
+  const sameAttack = current && attackTime(current) === onset
+  const sameDetection = sameAttack && current.pitch === draft.pitch
+  draft.confidence = sameDetection ? current.confidence : null
+  if (sameDetection && current.contour_only) draft.contour_only = true
+  if (sameDetection && noteIdentity(current, onset) === noteIdentity(draft, onset)) {
+    // Keep the original evidence, including flags for shortened sustains.
+    // The final placement check always reads limits from this transcription.
+    change({...current, ...draft, technique_source: current.technique_source})
+    return
   }
   change(draft)
 }

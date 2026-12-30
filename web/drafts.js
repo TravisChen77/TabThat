@@ -3,8 +3,15 @@
 // Only edit data is stored. A recording and a confirmed verification are
 // never serialized. Blind transcription and assisted review stay separate.
 const editFields = ['string', 'fret', 'start', 'end', 'technique', 'bend']
-function draftNote({string, fret, start, end, technique, bend_semitones}) {
-  return {string, fret, start, end, technique, bend_semitones}
+function draftNote({string, fret, start, end, technique, bend_semitones, detection}) {
+  return {string, fret, start, end, technique, bend_semitones, detection}
+}
+// End time is editable independently of the original attack and articulation.
+function noteIdentity(n, start = n.start) {
+  return JSON.stringify([start, n.string, n.fret, n.technique, n.bend_semitones])
+}
+function attackTime(note) {
+  return recordedAttack(note.start)?.start ?? note.start
 }
 let pendingEdit = false
 let draftKey, savedDraft, manualSession
@@ -30,7 +37,7 @@ function draftStatus(message, error = false) {
 
 function saveDraft() {
   const pending = pendingEdit ? {
-    adding: !current, start: timingSource.start, end: timingSource.end,
+    adding: !current, detection: timingSource.detection, start: timingSource.start, end: timingSource.end,
     values: editFields.map(key => $(key).value)
   } : null
   const snapshot = hasChanges() ? JSON.stringify({
@@ -58,7 +65,8 @@ function readDraft(raw) {
   const last = new Map()
   let previous = 0
   // Reuse prediction metadata only when the note still matches this run.
-  const original = new Map(notes.map(n => [JSON.stringify(draftNote(n)), n]))
+  const original = new Map(notes.map(n => [noteIdentity(n), n]))
+  const detections = new Set(clip.dropped.map(detectionKey))
   const restored = data.notes.map(row => {
     const n = draftNote(row)
     const {string, fret, start, end, technique, bend_semitones} = n
@@ -77,8 +85,15 @@ function readDraft(raw) {
     const shape = Array(6).fill(null)
     for (const held of last.values()) if (held.end > start) shape[held.string-1] = held.fret
     if (!playableShape(shape)) throw Error()
-    return original.get(JSON.stringify(n)) || {...n, pitch: pitch(n), confidence: null,
+    const attack = recordedAttack(start)
+    const bounds = attack?.physical_bounds
+    if (spanIssue(n, bounds)) throw Error()
+    if (!detections.delete(n.detection)) delete n.detection
+    const prediction = original.get(noteIdentity(n, attack?.start ?? start))
+    const result = prediction ? {...prediction, ...n} : {...n, pitch: pitch(n), confidence: null,
       technique_source: technique ? 'manual' : undefined}
+    if (bounds) result.physical_bounds = bounds
+    return result
   })
   const {pending, selected} = data
   if (typeof data.applied !== 'boolean' || !Number.isInteger(selected) ||
@@ -89,6 +104,7 @@ function readDraft(raw) {
       !Number.isFinite(pending.start) || !Number.isFinite(pending.end) ||
       !Array.isArray(pending.values) || pending.values.length !== editFields.length ||
       !pending.values.every(v => typeof v === 'string'))) throw Error()
+  if (pending && !detections.has(pending.detection)) delete pending.detection
   return {restored, selected, pending, applied: data.applied}
 }
 
@@ -116,8 +132,8 @@ function startDraft(blank) {
   notes = draft.restored
   render(notes[draft.selected] || notes[0])
   if (draft.pending) {
-    const {adding, start, end, values} = draft.pending
-    if (adding) add({start, end, string: 1, fret: 0}, true)
+    const {adding, start, end, values, detection} = draft.pending
+    if (adding) add({start, end, detection, string: 1, fret: 0}, true)
     editFields.forEach((key, i) => { $(key).value = values[i] })
     pendingEdit = true
     $('cancel').hidden = false

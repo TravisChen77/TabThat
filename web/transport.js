@@ -216,7 +216,8 @@ function showTracking(t) {
     ? pose.span[0]+' · one visible fret' : pose.span.join('–')+
       (pose.confidence < .85 ? ' · partial evidence' : '')) : ''
   const active = notes.filter(n => n.start <= t && t < n.end)
-  const review = clip.dropped.filter(n => n.range_conflict && n.start <= t && t < n.end)
+  const review = clip.dropped.filter((n, i) => n.range_conflict && n.start <= t && t < n.end &&
+    !resolvedDetections.has(detectionKey(n, i)))
   const contacts = active.filter(n => n.vision_contact).map(n => tabPosition(n.vision_contact))
   const limits = [...new Set([...active, ...review].filter(n => n.physical_bounds)
     .map(n => n.physical_bounds.join('–')))]

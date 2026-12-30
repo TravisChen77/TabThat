@@ -1,5 +1,5 @@
 import unittest
-from tabthat.fingering import assign, TUNING
+from tabthat.fingering import allowed_choices, assign, TUNING
 
 
 def note(pitch, start=0, end=1):
@@ -7,6 +7,34 @@ def note(pitch, start=0, end=1):
 
 
 class FingeringTests(unittest.TestCase):
+    def test_duration_edits_preserve_measured_choices_and_capo_exception(self):
+        for end in (.50, .60):
+            event = dict(note(69, .20, end), hand_range=(5, 7, .9), confidence=.35)
+            played, dropped = assign([event])
+            self.assertFalse(dropped)
+            self.assertEqual(played[0]['physical_bounds'], (5, 7))
+            self.assertEqual(allowed_choices(played[0], 0), [(1, 5)])
+            # With capo 2 the open first string and physical fret 7 are legal.
+            self.assertEqual(allowed_choices(dict(played[0], pitch=66), 2), [(1, 0), (2, 5)])
+
+    def test_dropped_only_attack_retains_bounds_for_correction(self):
+        played, dropped = assign([dict(note(66, 1, 1.2), hand_range=(5, 6, .9))])
+        self.assertFalse(played)
+        self.assertEqual(len(dropped), 1)
+        self.assertTrue(dropped[0]['range_conflict'])
+        self.assertEqual(dropped[0]['physical_bounds'], (5, 6))
+        self.assertEqual(allowed_choices(dropped[0], 0), [])
+        self.assertEqual(allowed_choices(dict(dropped[0], pitch=69), 0), [(1, 5)])
+
+    def test_adjacent_attacks_keep_separate_bounds_after_millisecond_shift(self):
+        for start in (.200, .201):
+            events = [dict(note(69, start, .25), hand_range=(5, 7, .9)),
+                      dict(note(69, .26, .40), hand_range=(10, 12, .9))]
+            played, dropped = assign(events)
+            self.assertFalse(dropped)
+            self.assertEqual([(n['physical_bounds'], n['string'], n['fret']) for n in played],
+                             [((5, 7), 1, 5), ((10, 12), 2, 10)])
+
     def test_visual_run_survives_small_duration_and_score_changes(self):
         for tail, weight in ((.150, .798), (.300, .798), (.301, .798), (.301, .801)):
             for string, base in enumerate(TUNING, 1):

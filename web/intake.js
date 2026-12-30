@@ -158,8 +158,6 @@ $('upload').onsubmit = async e => {
     notes = blank ? [] : data.notes.map(n=>({...n}))
     beforeAdd = null
     $('review').hidden = blank || !clip.dropped.length
-    $('dropped').replaceChildren(...clip.dropped.map((n,i) =>
-      new Option([time(n.start)+' s', 'MIDI '+n.pitch, n.reason].join(' · '),i)))
     undo.length = 0
     $('export-id').value = clip.sample_id || ''
     $('fret').max = 19-clip.capo

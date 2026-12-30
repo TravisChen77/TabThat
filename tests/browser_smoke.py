@@ -469,6 +469,110 @@ def check_ambiguous_chord(page, folder):
         assert 'Fret alone cannot identify this chord tone' in page.inner_text('#note-detail')
 
 
+def check_measured_edits(page):
+    """Exercise the real edit and reload paths with deterministic attack evidence."""
+    data = dict(source_filename='scale.wav', source_checksum='a'*32, duration_s=4.6,
+                audio_url='/demo/scale', capo=0, vision_summary='Measured test attacks',
+                notes=[dict(start=.2, end=.5, string=1, fret=5, pitch=69, confidence=.35,
+                            physical_bounds=[5, 7], vision_used=True, vision_evidence='Measured',
+                            placement_conflict=True),
+                       dict(start=2, end=2.05, string=1, fret=5, pitch=69, confidence=.9,
+                            physical_bounds=[5, 7]),
+                       dict(start=2.06, end=2.4, string=2, fret=10, pitch=69, confidence=.9,
+                            physical_bounds=[10, 12])],
+                dropped=[dict(start=1, end=1.2, pitch=66, physical_bounds=[5, 6],
+                              reason='outside physical frets 5–6', range_conflict=True)])
+
+    def load():
+        page.reload()
+        page.click('[data-demo=scale]')
+        page.wait_for_selector('#results')
+
+    page.on('dialog', lambda dialog: dialog.accept())
+    page.route('**/transcribe', lambda route: route.fulfill(json=data))
+    load()
+    # 01. Restore through localStorage and re-derive evidence from the prediction.
+    page.fill('#end', '0.6')
+    page.click('#apply')
+    load()
+    assert page.evaluate("""current.end === .6 && current.confidence === .35 &&
+        current.vision_evidence === 'Measured' && current.placement_conflict &&
+        needsReview(current) && current.physical_bounds.join() === '5,7'""")
+    assert page.is_disabled('#cycle')
+    assert 'String 2' not in page.inner_text('#choices')
+    # Even a stale candidate cannot bypass the final check at commit time.
+    assert page.evaluate("""() => {
+        const original = alternatives
+        try {
+            alternatives = () => [{string:2, fret:10}]
+            $('cycle').onclick()
+            return current.fret === 5 && $('feedback').textContent.includes('5–7')
+        } finally { alternatives = original }
+    }""")
+
+    # 02. A dropped-only attack stays unresolved until a valid correction.
+    page.click('#review summary')
+    page.click('#restore')
+    page.click('#apply')
+    assert '5–6' in page.inner_text('#feedback')
+    assert page.evaluate('pendingEdit && notes.length === 3')
+    page.click('#cancel')
+    assert page.is_enabled('#restore')
+    page.click('#restore')
+    page.fill('#fret', '5')
+    load()  # Preserve the pending detection identity as well as form fields.
+    page.click('#apply')
+    page.click('#review summary')
+    assert page.is_disabled('#restore')
+    assert 'Resolved' in page.locator('#dropped option').first.text_content()
+    assert page.evaluate("notes.length === 4 && current.physical_bounds.join() === '5,6'")
+    page.click('#undo')
+    assert page.is_enabled('#restore')
+    assert page.evaluate('notes.length === 3')
+    page.click('#restore')
+    page.fill('#fret', '5')
+    page.click('#apply')
+    load()
+    assert page.is_disabled('#restore')
+    page.click('#undo')
+    assert page.is_enabled('#restore')
+
+    # 05. The first edit stays on the original attack. A nearby second
+    # strum takes over once closer, even within 55 ms of the first onset.
+    page.click('#next')
+    page.fill('#start', '2.001')
+    page.fill('#fret', '12')
+    page.click('#apply')
+    assert '5–7' in page.inner_text('#feedback')
+    page.fill('#fret', '5')
+    page.click('#apply')
+    assert page.evaluate("current.start === 2.001 && current.physical_bounds.join() === '5,7'")
+    page.fill('#start', '2.045')
+    page.fill('#end', '2.3')
+    page.click('#apply')
+    assert '10–12' in page.inner_text('#feedback')
+    page.fill('#fret', '12')
+    page.click('#apply')
+    assert page.evaluate("current.fret === 12 && current.physical_bounds.join() === '10,12'")
+    page.fill('#fret', '0')
+    page.click('#apply')
+    assert page.evaluate('current.fret === 0')
+
+    # With capo 2, tab fret 5 is physical fret 7. The only other legal
+    # position for MIDI 66 is open on string 1.
+    data.update(capo=2, notes=[dict(start=.2, end=.5, string=2, fret=5, pitch=66,
+                                   physical_bounds=[6, 8], confidence=.35)], dropped=[])
+    load()
+    page.fill('#end', '0.6')
+    page.click('#apply')
+    load()
+    assert page.evaluate('alternatives(current)') == [dict(string=1, fret=0)]
+    page.click('#cycle')
+    assert page.evaluate("current.fret === 0 && current.physical_bounds.join() === '6,8'")
+    page.click('#cycle')
+    assert page.evaluate('current.string === 2 && current.fret === 5')
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument('--port', type=int, default=8000)
@@ -491,6 +595,7 @@ def main():
         check_ambiguous_chord(page, Path(tmp))
         check_chords(page, Path(tmp))
         check_alternatives(page, Path(tmp) / 'chords.wav')
+        check_measured_edits(page)
         browser.close()
         assert not errors, errors
         print('Editor smoke test passed.')
